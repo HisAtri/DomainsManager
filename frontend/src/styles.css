@@ -811,11 +811,7 @@ tbody tr:hover { background: var(--dm-soft); }
 .select-menu-item[data-highlighted] { color: var(--dm-text); background: var(--dm-soft); }
 .select-menu-item[data-current="true"] { color: var(--dm-accent); background: var(--dm-accent-soft); font-weight: 600; }
 .select-menu-item[data-current="true"][data-highlighted] { color: var(--dm-accent); background: var(--dm-accent-soft); }
-.refresh-actions { display: grid; gap: 12px; margin: 18px 0 8px; }
-.compact-toggle { padding: 10px 12px; border: 1px solid var(--dm-border); border-radius: 8px; background: var(--dm-raised); }
 .wide { width: 100%; }
-.danger-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 18px; padding: 0; color: var(--dm-danger); background: transparent; font-size: 13px; font-weight: 600; }
-.danger-link:hover { color: var(--dm-danger-hover); }
 .loading-screen { display: grid; min-height: 100dvh; place-items: center; gap: 10px; color: var(--dm-muted); }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -843,3 +839,11 @@ tbody tr:hover { background: var(--dm-soft); }
 
 button.metric-card { width: 100%; text-align: left; cursor: pointer; }
 button.metric-card:hover { border-color: var(--dm-accent-border); box-shadow: 0 8px 20px var(--dm-shadow); }
+
+/* 刷新与移除统一为 Ghost 按钮（仅描边），右对齐排成一行；窄屏整组换行 */
+.refresh-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 20px; }
+.ghost { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 0 14px; border: 1px solid var(--dm-border-strong); border-radius: 7px; color: var(--dm-text-soft); background: transparent; font-weight: 600; }
+.ghost:hover { border-color: var(--dm-accent-border); color: var(--dm-text); }
+.ghost:focus-visible { outline: 3px solid var(--dm-focus); outline-offset: 2px; }
+.ghost-danger { border-color: var(--dm-error-border); color: var(--dm-danger); }
+.ghost-danger:hover { border-color: var(--dm-danger); color: var(--dm-danger); background: var(--dm-danger-bg); }
