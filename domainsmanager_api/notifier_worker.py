@@ -5,7 +5,12 @@ import logging
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 
-from domainsmanager_api.component_logging import run_component_cycle
+from domainsmanager_api.component_logging import (
+    error_backoff_seconds,
+    install_shutdown_signals,
+    run_component_cycle,
+    wait_or_stop,
+)
 from domainsmanager_api.resources import Resources, create_resources
 from domainsmanager_api.settings import Settings, get_settings
 from domainsmanager_api.worker import default_worker_id
@@ -30,23 +35,36 @@ async def run(
     if isinstance(resources, Resources):
         effective = await resources.reload_global_policies()
     stopped = stop or Event()
+    cleanup_signals = install_shutdown_signals(stopped) if stop is None else None
     worker_id = default_worker_id()
+    consecutive_errors = 0
     try:
         while not stopped.is_set():
-            if isinstance(resources, Resources):
-                effective = await resources.reload_global_policies()
-            delivered = await run_component_cycle(
-                "notifier", worker_id, resources.notifier.run_once(worker_id)
-            )
-            if not delivered:
-                try:
-                    await asyncio.wait_for(
-                        stopped.wait(),
+            try:
+                if isinstance(resources, Resources):
+                    effective = await resources.reload_global_policies()
+                delivered = await run_component_cycle(
+                    "notifier", worker_id, resources.notifier.run_once(worker_id)
+                )
+                consecutive_errors = 0
+            except Exception:  # noqa: BLE001 - 瞬时异常退避重试，避免后台常驻进程静默退出
+                consecutive_errors += 1
+                await wait_or_stop(
+                    stopped,
+                    error_backoff_seconds(
                         effective.notification_worker_poll_interval_seconds,
-                    )
-                except TimeoutError:
-                    pass
+                        consecutive_errors,
+                    ),
+                )
+                continue
+            if not delivered:
+                await wait_or_stop(
+                    stopped,
+                    effective.notification_worker_poll_interval_seconds,
+                )
     finally:
+        if cleanup_signals is not None:
+            cleanup_signals()
         await resources.close()
 
 

@@ -7,7 +7,12 @@ import socket
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 
-from domainsmanager_api.component_logging import run_component_cycle
+from domainsmanager_api.component_logging import (
+    error_backoff_seconds,
+    install_shutdown_signals,
+    run_component_cycle,
+    wait_or_stop,
+)
 from domainsmanager_api.resources import Resources, create_resources
 from domainsmanager_api.settings import Settings, get_settings
 from domainsmanager_persistence.db import run_migrations
@@ -36,26 +41,46 @@ async def run(
         effective_settings = await resources.reload_global_policies()
     worker_id = os.environ.get("DOMAINSMANAGER_WORKER_ID", default_worker_id())
     effective_stop = stop or Event()
+    cleanup_signals = install_shutdown_signals(effective_stop) if stop is None else None
+    consecutive_errors = 0
     try:
         if isinstance(resources, Resources):
-            await run_component_cycle(
-                "worker", worker_id, resources.scheduler.spread_overdue()
-            )
+            try:
+                await run_component_cycle(
+                    "worker", worker_id, resources.scheduler.spread_overdue()
+                )
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Startup overdue spread failed for worker %s",
+                    worker_id,
+                    exc_info=True,
+                )
         while not effective_stop.is_set():
-            if isinstance(resources, Resources):
-                effective_settings = await resources.reload_global_policies()
-            ran = await run_component_cycle(
-                "worker", worker_id, resources.tasks.run_once(worker_id)
-            )
+            try:
+                if isinstance(resources, Resources):
+                    effective_settings = await resources.reload_global_policies()
+                ran = await run_component_cycle(
+                    "worker", worker_id, resources.tasks.run_once(worker_id)
+                )
+                consecutive_errors = 0
+            except Exception:  # noqa: BLE001 - 瞬时异常退避重试，避免后台常驻进程静默退出
+                consecutive_errors += 1
+                await wait_or_stop(
+                    effective_stop,
+                    error_backoff_seconds(
+                        effective_settings.worker_poll_interval_seconds,
+                        consecutive_errors,
+                    ),
+                )
+                continue
             if not ran:
-                try:
-                    await asyncio.wait_for(
-                        effective_stop.wait(),
-                        timeout=effective_settings.worker_poll_interval_seconds,
-                    )
-                except TimeoutError:
-                    pass
+                await wait_or_stop(
+                    effective_stop,
+                    effective_settings.worker_poll_interval_seconds,
+                )
     finally:
+        if cleanup_signals is not None:
+            cleanup_signals()
         await resources.close()
 
 

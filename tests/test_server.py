@@ -54,3 +54,48 @@ async def test_complete_server_starts_and_stops_all_background_components(
             )
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_server_shutdown_cancels_unresponsive_background_component(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "server-timeout.db"
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database_path),
+        jwt_secret_key="x",
+        refresh_token_pepper="y",
+    )
+    cancelled = False
+
+    async def stuck_component(*, settings: Settings, stop: asyncio.Event) -> None:
+        nonlocal cancelled
+        del settings, stop
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    async def quick_component(*, settings: Settings, stop: asyncio.Event) -> None:
+        del settings
+        await stop.wait()
+
+    class Server:
+        started = True
+
+        async def serve(self) -> None:
+            await asyncio.sleep(0)
+
+    await run(
+        settings=settings,
+        worker_runner=stuck_component,
+        scheduler_runner=quick_component,
+        notifier_runner=quick_component,
+        server_factory=lambda _: Server(),  # type: ignore[return-value]
+        shutdown_timeout_seconds=0.05,
+    )
+
+    assert cancelled is True

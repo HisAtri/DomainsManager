@@ -67,3 +67,35 @@ async def test_worker_spreads_backlog_before_claiming_tasks():
     )
     assert calls == ["spread", "claim"]
     resources.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_recovers_after_transient_cycle_error() -> None:
+    stop = Event()
+    attempts = 0
+
+    async def flaky_run_once(_worker: str) -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient db lock")
+        stop.set()
+        return True
+
+    resources = SimpleNamespace(
+        tasks=SimpleNamespace(run_once=flaky_run_once),
+        close=AsyncMock(),
+    )
+    settings = Settings(
+        _env_file=None,
+        jwt_secret_key="x",
+        refresh_token_pepper="y",
+        worker_poll_interval_seconds=0.05,
+    )
+
+    await run(
+        settings=settings, stop=stop, resource_factory=AsyncMock(return_value=resources)
+    )
+
+    assert attempts == 2
+    resources.close.assert_awaited_once()

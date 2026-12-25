@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -18,6 +19,7 @@ from domainsmanager_api.worker import run as run_worker
 from domainsmanager_persistence.database_config import DatabaseType
 from domainsmanager_persistence.db import run_migrations
 
+logger = logging.getLogger("domainsmanager.server")
 BackgroundRunner = Callable[..., Awaitable[None]]
 
 
@@ -57,6 +59,7 @@ async def run(
     scheduler_runner: BackgroundRunner = run_scheduler_after_startup,
     notifier_runner: BackgroundRunner = run_notifier_after_startup,
     server_factory: Callable[[uvicorn.Config], uvicorn.Server] = uvicorn.Server,
+    shutdown_timeout_seconds: float = 10.0,
 ) -> None:
     """Serve HTTP and process refresh, scheduling, and notification work."""
     effective_settings = settings or get_settings()
@@ -70,27 +73,51 @@ async def run(
     server = server_factory(config)
     background: list[asyncio.Task[None]] = []
     server_task = asyncio.create_task(server.serve())
+
+    def _log_background_exit(task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error(
+                "Background component %s exited unexpectedly",
+                task.get_name(),
+                exc_info=error,
+            )
+
     try:
         while not server.started:
             if server_task.done():
                 await server_task
             await asyncio.sleep(0.01)
         background = [
-            asyncio.create_task(worker_runner(settings=effective_settings, stop=stop)),
             asyncio.create_task(
-                scheduler_runner(settings=effective_settings, stop=stop)
+                worker_runner(settings=effective_settings, stop=stop), name="worker"
             ),
             asyncio.create_task(
-                notifier_runner(settings=effective_settings, stop=stop)
+                scheduler_runner(settings=effective_settings, stop=stop),
+                name="scheduler",
+            ),
+            asyncio.create_task(
+                notifier_runner(settings=effective_settings, stop=stop), name="notifier"
             ),
         ]
+        for task in background:
+            task.add_done_callback(_log_background_exit)
         await server_task
     finally:
         stop.set()
         if not server_task.done():
             server_task.cancel()
         await asyncio.gather(server_task, return_exceptions=True)
-        await asyncio.gather(*background, return_exceptions=True)
+        if background:
+            _, pending = await asyncio.wait(
+                background, timeout=max(0.0, shutdown_timeout_seconds)
+            )
+            # 超过优雅退出宽限期后主动取消卡住的后台任务，避免进程停机挂死。
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
 
 
 async def initialize_empty_sqlite_database(settings: Settings) -> None:
