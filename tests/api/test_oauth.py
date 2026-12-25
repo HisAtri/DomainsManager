@@ -439,6 +439,10 @@ def test_duplicate_registration_is_atomic(client):
     oauth = client.app.state.resources.oauth
 
     async def race():
+        async with client.app.state.resources.sessions() as session:
+            initial_users = await session.scalar(
+                select(func.count()).select_from(AppUser)
+            )
         starts = [await oauth.begin("github") for _ in range(2)]
         from domainsmanager_application.services import AuthContext
 
@@ -452,7 +456,10 @@ def test_duplicate_registration_is_atomic(client):
         )
         assert results[0][0].user.id == results[1][0].user.id
         async with client.app.state.resources.sessions() as session:
-            assert await session.scalar(select(func.count()).select_from(AppUser)) == 1
+            assert (
+                await session.scalar(select(func.count()).select_from(AppUser))
+                == initial_users + 1
+            )
             assert (
                 await session.scalar(select(func.count()).select_from(UserAuthIdentity))
                 == 1

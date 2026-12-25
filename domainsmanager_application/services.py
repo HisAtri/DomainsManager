@@ -22,10 +22,14 @@ from domainsmanager_application.security import (
     InvalidRefreshTokenError,
     PasswordService,
     RefreshTokenService,
+    generate_bootstrap_password,
     normalize_username,
     utc_now,
     validate_password,
 )
+
+DEFAULT_BOOTSTRAP_ADMIN_USERNAME = "admin"
+DEFAULT_BOOTSTRAP_ADMIN_PASSWORD_LENGTH = 12
 
 
 class AuthenticationError(RuntimeError):
@@ -491,6 +495,26 @@ class AuthService:
                 return True
         except DuplicateRecordError:
             return False
+
+    async def bootstrap_default_admin(self) -> tuple[str, str] | None:
+        """在未配置初始管理员环境变量且数据库尚无用户时，自动创建默认 admin 账号。
+
+        先做空库快速预检避免无谓的随机生成与密码哈希；实际写入仍复用
+        bootstrap_first_admin 的 system_state 原子占位，确保多实例并发启动时
+        只有一个实例成功创建并返回明文密码供启动日志一次性打印。
+        """
+        async with self._unit_of_work() as uow:
+            if await uow.users.count() != 0:
+                return None
+
+        password = generate_bootstrap_password(DEFAULT_BOOTSTRAP_ADMIN_PASSWORD_LENGTH)
+        created = await self.bootstrap_first_admin(
+            DEFAULT_BOOTSTRAP_ADMIN_USERNAME,
+            password,
+        )
+        if not created:
+            return None
+        return DEFAULT_BOOTSTRAP_ADMIN_USERNAME, password
 
     async def _create_session(
         self,

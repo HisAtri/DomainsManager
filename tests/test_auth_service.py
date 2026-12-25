@@ -268,5 +268,26 @@ async def test_bootstrap_skips_password_when_database_has_user(tmp_path: Path) -
     )
 
     assert await guarded.bootstrap_first_admin("admin", "secret") is False
+    assert await guarded.bootstrap_default_admin() is None
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_bootstrap_default_admin_creates_random_12_char_password_once(
+    tmp_path: Path,
+) -> None:
+    engine, _, service = await make_service(tmp_path)
+
+    created = await service.bootstrap_default_admin()
+    assert created is not None
+    username, password = created
+    assert username == "admin"
+    assert len(password) == 12
+    assert await service.bootstrap_default_admin() is None
+
+    admin = await service.login(username, password, CONTEXT)
+    assert admin.user.role == "admin"
 
     await engine.dispose()

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -21,6 +22,7 @@ from domainsmanager_api.resources import Resources, create_resources
 from domainsmanager_api.settings import Settings, get_settings
 
 ResourceFactory = Callable[[Settings], Resources]
+logger = logging.getLogger("domainsmanager.bootstrap")
 
 
 def create_app(
@@ -50,6 +52,18 @@ def create_app(
                     effective_settings.bootstrap_admin_username,
                     effective_settings.bootstrap_admin_password.get_secret_value(),
                 )
+            elif isinstance(resources, Resources):
+                # 未配置初始管理员环境变量时，仅在空库首次启动自动生成默认 admin，
+                # 并使用 WARNING 级别确保在未单独配置 root handler 时也能输出到控制台。
+                created = await resources.auth.bootstrap_default_admin()
+                if created is not None:
+                    username, password = created
+                    logger.warning(
+                        "Initialized default admin account for empty database: "
+                        "username=%s password=%s (shown once; please change this password after login)",
+                        username,
+                        password,
+                    )
             yield
         finally:
             await resources.close()

@@ -16,6 +16,10 @@ from pwdlib import PasswordHash
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
 PASSWORD_MIN_LENGTH = 6
 PASSWORD_MAX_LENGTH = 256
+# 剔除 0/O/o、1/I/l 等易混淆字符，兼顾终端抄录可读性与约 70 bit 的 12 位随机熵。
+BOOTSTRAP_PASSWORD_ALPHABET = (
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+)
 
 
 class InvalidUsernameError(ValueError):
@@ -50,6 +54,15 @@ def normalize_username(username: str) -> tuple[str, str]:
 def validate_password(password: str) -> None:
     if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
         raise InvalidPasswordError("password must contain 6-256 characters")
+
+
+def generate_bootstrap_password(length: int = 12) -> str:
+    """使用加密安全随机源生成首次启动默认管理员密码。"""
+    password = "".join(
+        secrets.choice(BOOTSTRAP_PASSWORD_ALPHABET) for _ in range(length)
+    )
+    validate_password(password)
+    return password
 
 
 class PasswordService:

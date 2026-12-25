@@ -1,3 +1,4 @@
+import logging
 import re
 import sqlite3
 from datetime import UTC, datetime
@@ -328,35 +329,104 @@ async def test_invalid_settings_are_rejected_before_persistence(tmp_path: Path) 
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_bootstrap_admin_is_only_applied_to_empty_database(tmp_path: Path) -> None:
+async def test_bootstrap_admin_is_only_applied_to_empty_database(
+    tmp_path: Path,
+) -> None:
+    captured: list[logging.LogRecord] = []
+
+    class CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    handler = CaptureHandler()
+    bootstrap_logger = logging.getLogger("domainsmanager.bootstrap")
     client = await make_client(
         tmp_path,
         registration_enabled=False,
         bootstrap_admin_username="admin",
         bootstrap_admin_password="123456",
     )
-    with client:
-        login = client.post(
-            "/api/v1/auth/login",
-            data={"username": "admin", "password": "123456"},
-        )
-        assert login.status_code == 200
-        assert login.json()["user"]["role"] == "admin"
+    bootstrap_logger.addHandler(handler)
+    try:
+        with client:
+            login = client.post(
+                "/api/v1/auth/login",
+                data={"username": "admin", "password": "123456"},
+            )
+            assert login.status_code == 200
+            assert login.json()["user"]["role"] == "admin"
+        assert captured == []
 
-    second = await make_client(
+        second = await make_client(
+            tmp_path,
+            registration_enabled=False,
+            bootstrap_admin_username="different-admin",
+            bootstrap_admin_password="654321",
+        )
+        with second:
+            original = second.post(
+                "/api/v1/auth/login",
+                data={"username": "admin", "password": "123456"},
+            )
+            different = second.post(
+                "/api/v1/auth/login",
+                data={"username": "different-admin", "password": "654321"},
+            )
+            assert original.status_code == 200
+            assert different.status_code == 401
+        assert captured == []
+    finally:
+        bootstrap_logger.removeHandler(handler)
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_default_bootstrap_admin_logs_random_password_once(
+    tmp_path: Path,
+) -> None:
+    captured: list[logging.LogRecord] = []
+
+    class CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    handler = CaptureHandler()
+    bootstrap_logger = logging.getLogger("domainsmanager.bootstrap")
+    client = await make_client(
         tmp_path,
         registration_enabled=False,
-        bootstrap_admin_username="different-admin",
-        bootstrap_admin_password="654321",
     )
-    with second:
-        original = second.post(
-            "/api/v1/auth/login",
-            data={"username": "admin", "password": "123456"},
+    bootstrap_logger.addHandler(handler)
+    try:
+        with client:
+            assert len(captured) == 1
+            assert captured[0].levelno == logging.WARNING
+            match = re.search(
+                r"username=(admin)\s+password=([A-Za-z0-9]{12})\b",
+                captured[0].getMessage(),
+            )
+            assert match is not None
+            username, password = match.group(1), match.group(2)
+
+            login = client.post(
+                "/api/v1/auth/login",
+                data={"username": username, "password": password},
+            )
+            assert login.status_code == 200
+            assert login.json()["user"]["role"] == "admin"
+
+        captured.clear()
+        second = await make_client(
+            tmp_path,
+            registration_enabled=False,
         )
-        different = second.post(
-            "/api/v1/auth/login",
-            data={"username": "different-admin", "password": "654321"},
-        )
-        assert original.status_code == 200
-        assert different.status_code == 401
+        with second:
+            assert captured == []
+            login = second.post(
+                "/api/v1/auth/login",
+                data={"username": username, "password": password},
+            )
+            assert login.status_code == 200
+            assert login.json()["user"]["role"] == "admin"
+    finally:
+        bootstrap_logger.removeHandler(handler)

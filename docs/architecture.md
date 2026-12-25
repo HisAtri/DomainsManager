@@ -1,5 +1,11 @@
 # 架构与本次重构说明
 
+## ADR：2026-12-26 空库首次启动默认创建随机密码管理员
+
+- 未配置 `DOMAINSMANAGER_BOOTSTRAP_ADMIN_USERNAME` 与 `DOMAINSMANAGER_BOOTSTRAP_ADMIN_PASSWORD` 且数据库尚无任何用户时，API 启动阶段自动创建用户名为 `admin`、密码为 12 位加密安全随机字符串（基于 `secrets.choice`，剔除易混淆字符）的管理员账号，不额外增加 `.env` 开关。
+- 复用 `bootstrap_first_admin` 与 `system_state("bootstrap_admin")` 原子占位机制，确保多实例并发启动时只有一个实例成功创建，且仅在真正创建成功时通过 `domainsmanager.bootstrap` logger 以 `WARNING` 级别一次性打印明文凭据；明文密码不写入审计日志或数据库。
+- 若环境变量已同时配置初始管理员用户名与密码，继续沿用显式配置且不打印明文密码；只配置其中一项仍在启动配置校验阶段报错。
+
 ## ADR：2026-10-02 第三方登录开关与首次用户名引导
 
 - `github_enabled`、`linuxdo_enabled` 作为布尔全局设置入库，关闭时保留凭据；提供商仅在开关开启且两项凭据完整时可用。缺省开启以兼容已有配置，空凭据仍不显示登录入口。
