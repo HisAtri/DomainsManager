@@ -439,3 +439,26 @@ async def test_admin_list_filters_and_stable_sorting(tmp_path: Path) -> None:
         assert failed["items"][0]["domain_name"] == "zeta.net"
         assert failed["items"][0]["snapshot"] is None
         assert failed["items"][0]["error_code"] == "unsupported"
+
+        by_domain_query = client.get(
+            "/api/v1/admin/domain-checks?domain_query=alpha",
+            headers=admin,
+        ).json()
+        assert by_domain_query["total"] == 1
+        assert by_domain_query["items"][0]["domain_name"] == "alpha.com"
+
+        by_username = client.get(
+            "/api/v1/admin/domain-checks?username=zebra",
+            headers=admin,
+        ).json()
+        assert by_username["total"] == 1
+        assert by_username["items"][0]["domain_name"] == "zeta.net"
+
+        audit_by_actor = client.get(
+            "/api/v1/admin/security-audit-events?actor_username=alpha",
+            headers=admin,
+        ).json()
+        assert audit_by_actor["total"] >= 1
+        assert all(
+            item["actor_username"] == "alpha" for item in audit_by_actor["items"]
+        )

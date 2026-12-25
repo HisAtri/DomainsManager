@@ -5,29 +5,47 @@ import type { OAuthAccounts, OAuthAvailability, OAuthProvider } from "./types";
 type ApiErrorDetail = { location?: string; message?: string; code?: string };
 type ApiErrorBody = { code?: string; message?: string; details?: ApiErrorDetail[]; request_id?: string };
 
+// 所有面向用户的错误文案均由前端按错误码白名单映射，绝不透传后端原始异常文本。
 const errorMessages: Record<string, string> = {
-  oauth_reauthentication_required: "请退出后重新登录，再进行此操作",
+  oauth_reauthentication_required: "请退出后重新登录，再进行此操作。",
   oauth_invalid_state: "授权已过期，请重新尝试。",
   oauth_provider_error: "第三方授权服务暂不可用，请稍后重试。",
+  oauth_provider_not_found: "该第三方登录方式暂不可用。",
+  oauth_provider_disabled: "该第三方登录方式已停用。",
   oauth_identity_in_use: "该第三方账号已被其他用户绑定。",
   oauth_provider_already_linked: "已绑定该提供商的账号，请先解除原绑定。",
   oauth_last_login_method: "无法解除最后一个登录方式，请先设置密码或绑定其他账号。",
   oauth_inactive_identity: "该第三方账号当前不可用，请使用其他登录方式。",
   oauth_session_changed: "登录会话已变化，请重新登录后再操作。",
   account_banned: "账号已被禁用。",
-  configuration_encryption_unavailable: "当前无法保存密码设置，请联系管理员。",
+  cannot_ban_self: "不能封禁当前登录的管理员账号。",
+  cannot_revoke_current_session: "不能撤销当前正在使用的登录会话。",
+  configuration_encryption_unavailable: "当前无法保存敏感配置，请联系管理员。",
   domain_already_managed: "该域名已在您的列表中。",
+  domain_error: "域名操作未能完成，请稍后重试。",
+  email_domain_not_allowed: "该邮箱域名不在允许范围内，请更换其他邮箱。",
+  email_verification_configuration_error: "当前邮件验证服务暂不可用，请联系管理员。",
+  email_verification_not_pending: "当前没有待验证的邮箱地址。",
+  email_verification_required: "请填写有效的邮箱地址后再继续。",
+  email_verification_resend_cooldown: "发送过于频繁，请稍后再试。",
   idempotency_conflict: "该操作与先前请求冲突，请刷新后重试。",
   invalid_credentials: "用户名或密码不正确。",
   invalid_domain: "域名格式不正确。",
+  invalid_email_verification_token: "验证链接无效或已过期，请重新发送验证邮件。",
   invalid_token: "登录已失效，请重新登录。",
   not_found: "未找到相关资源。",
+  notification_rule_error: "通知规则操作未能完成，请检查配置后重试。",
+  password_already_set: "当前账号已设置密码，请使用修改密码功能。",
   password_mismatch: "当前密码不正确。",
   password_reused: "新密码不能与当前密码相同。",
   precondition_required: "记录已更新，请刷新后重试。",
+  rate_limited: "请求过于频繁，请稍后再试。",
   refresh_token_replayed: "登录已失效，请重新登录。",
   registration_disabled: "当前不允许注册新账号。",
   subdomain_not_supported: "仅支持可注册域名，不支持子域名。",
+  task_error: "任务操作未能完成，请稍后重试。",
+  test_email_failed: "测试邮件发送失败，请检查邮件服务配置。",
+  username_already_set: "用户名已设置，无法再次修改。",
   username_taken: "该用户名已被使用。",
   version_conflict: "记录已被更新，请刷新后重试。",
   anti_bot_verification_failed: "安全校验失败，请重试。",
@@ -43,6 +61,8 @@ const validationMessages: Record<string, string> = {
 };
 
 const validationMessageTexts: Record<string, string> = {
+  "days_before is required for expiration rules": "到期提醒规则必须填写提前天数。",
+  "days_before is only valid for expiration rules": "仅到期提醒规则可设置提前天数。",
   "duplicate setting keys": "设置项不能重复。",
   "email is required": "请输入邮箱地址。",
   "no fields supplied": "请至少修改一项内容。",
@@ -50,6 +70,10 @@ const validationMessageTexts: Record<string, string> = {
   "setting value conflicts with the active runtime policy": "设置组合不符合当前运行规则。",
   "setting value is invalid": "设置值无效。",
   "settings conflict with the active runtime policy": "设置组合不符合当前运行规则。",
+  "webhook_name is required for webhook rules": "请输入 Webhook 名称。",
+  "webhook_name is only valid for webhook rules": "仅 Webhook 通道可设置 Webhook 名称。",
+  "webhook_url is required for webhook rules": "请输入 Webhook 地址。",
+  "webhook_url is only valid for webhook rules": "仅 Webhook 通道可设置 Webhook 地址。",
 };
 
 function messageForError(status: number, code?: string, message?: string, details: ApiErrorDetail[] = []) {
@@ -61,9 +85,12 @@ function messageForError(status: number, code?: string, message?: string, detail
   if (status === 401) return "登录已失效，请重新登录。";
   if (status === 403) return "您没有执行此操作的权限。";
   if (status === 404) return "未找到相关资源。";
+  if (status === 409) return "操作与当前状态冲突，请刷新后重试。";
+  if (status === 422) return "提交的数据不符合要求，请检查后重试。";
   if (status === 429) return "请求过于频繁，请稍后再试。";
   if (status >= 500) return "服务暂时不可用，请稍后再试。";
-  return message || "请求未完成。";
+  // 禁止回退到后端原始 message，避免未映射的英文或内部异常文本泄漏到界面。
+  return "操作未完成，请稍后重试。";
 }
 
 export class ApiError extends Error {

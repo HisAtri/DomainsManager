@@ -1,5 +1,5 @@
 import * as Switch from "@radix-ui/react-switch";
-import { LoaderCircle, Plus, Trash2 } from "lucide-react";
+import { Code2, Cpu, Globe, KeyRound, LoaderCircle, Mail, PanelBottom, Plus, Shield, Trash2, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "./api";
@@ -10,14 +10,15 @@ import { SelectMenu } from "./select-menu";
 type Draft = Record<string, unknown>;
 
 type SettingsSection = { title?: string; keys: readonly string[]; enabledKey?: string };
-type SettingsGroup = { id: string; title: string; description: string; sections: readonly SettingsSection[] };
+type SettingsGroup = { id: string; title: string; description: string; icon: LucideIcon; sections: readonly SettingsSection[] };
 
+// 为系统设置二级导航分配语义化图标，与主侧边栏保持一致的扁平化图标语言。
 const SITE_GROUPS: readonly SettingsGroup[] = [
-  { id: "site", title: "站点信息", description: "站点名称、Logo 与对外访问地址", sections: [{ title: "基本信息", keys: ["site_name", "site_url", "site_logo", "site_favicon"] }] },
-  { id: "security", title: "安全设置", description: "登录与高风险操作的人机验证方式", sections: [{ keys: ["anti_bot_mode"] }, { title: "图形验证码样式", keys: ["captcha_rotate", "captcha_offset", "captcha_warp", "pow_difficulty"] }, { title: "Cloudflare Turnstile", keys: ["turnstile_site_key", "turnstile_secret_key"] }] },
-  { id: "oauth", title: "第三方登录", description: "允许用户通过 GitHub 或 LinuxDo 账号登录。", sections: [{ title: "GitHub OAuth App", enabledKey: "github_enabled", keys: ["github_client_id", "github_client_secret"] }, { title: "LinuxDo Connect", enabledKey: "linuxdo_enabled", keys: ["linuxdo_client_id", "linuxdo_client_secret"] }, { title: "登录授权时效", keys: ["oauth_attempt_ttl_seconds"] }] },
-  { id: "footer", title: "页脚配置", description: "页脚展示的链接、版权与备案信息", sections: [{ title: "页脚内容", keys: ["footer_links", "footer_copyright"] }, { title: "备案信息", keys: ["icp_number", "police_record_number"] }] },
-  { id: "inject", title: "代码注入", description: "向所有前台页面加入自定义样式、脚本与 HTML", sections: [{ title: "样式与脚本", keys: ["custom_css", "custom_javascript"] }, { title: "HTML 注入", keys: ["head_html", "body_end_html"] }, { title: "网站统计", keys: ["analytics_code"] }] },
+  { id: "site", title: "站点信息", description: "站点名称、Logo 与对外访问地址", icon: Globe, sections: [{ title: "基本信息", keys: ["site_name", "site_url", "site_logo", "site_favicon"] }] },
+  { id: "security", title: "安全设置", description: "登录与高风险操作的人机验证方式", icon: Shield, sections: [{ keys: ["anti_bot_mode"] }, { title: "图形验证码样式", keys: ["captcha_rotate", "captcha_offset", "captcha_warp", "pow_difficulty"] }, { title: "Cloudflare Turnstile", keys: ["turnstile_site_key", "turnstile_secret_key"] }] },
+  { id: "oauth", title: "第三方登录", description: "允许用户通过 GitHub 或 LinuxDo 账号登录。", icon: KeyRound, sections: [{ title: "GitHub OAuth App", enabledKey: "github_enabled", keys: ["github_client_id", "github_client_secret"] }, { title: "LinuxDo Connect", enabledKey: "linuxdo_enabled", keys: ["linuxdo_client_id", "linuxdo_client_secret"] }, { title: "登录授权时效", keys: ["oauth_attempt_ttl_seconds"] }] },
+  { id: "footer", title: "页脚配置", description: "页脚展示的链接、版权与备案信息", icon: PanelBottom, sections: [{ title: "页脚内容", keys: ["footer_links", "footer_copyright"] }, { title: "备案信息", keys: ["icp_number", "police_record_number"] }] },
+  { id: "inject", title: "代码注入", description: "向所有前台页面加入自定义样式、脚本与 HTML", icon: Code2, sections: [{ title: "样式与脚本", keys: ["custom_css", "custom_javascript"] }, { title: "HTML 注入", keys: ["head_html", "body_end_html"] }, { title: "网站统计", keys: ["analytics_code"] }] },
 ];
 
 const NOTIFICATION_GROUP = "通知设置";
@@ -74,13 +75,13 @@ function RateLimitSettings({ settings, draft, onChange }: { settings: GlobalSett
   })}</div>;
 }
 
-function TestEmailControl({ onMessage }: { onMessage: (message: string) => void }) {
+function TestEmailControl({ onMessage }: { onMessage: (message: string, tone: "success" | "error" | "info") => void }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
-  return <section className="picasso-setting-section"><header><h2>发送测试邮件</h2></header><div className="picasso-setting-list"><div className="picasso-setting-row"><div className="picasso-setting-copy"><b>测试邮箱</b><small>向该地址发送一封测试邮件，用于检查邮件通知能否正常送达。</small></div><div className="picasso-setting-editor inline-field-action"><div className="setting-input-wrap"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="test@example.com" /></div><button className="primary" disabled={busy || !email} onClick={async () => { setBusy(true); try { await api.sendTestEmail(email); onMessage("测试邮件已发送，请查收"); } catch (error) { onMessage(error instanceof Error ? error.message : "测试邮件发送失败"); } finally { setBusy(false); } }}>{busy ? "发送中…" : "发送"}</button></div></div></div></section>;
+  return <section className="picasso-setting-section"><header><h2>发送测试邮件</h2></header><div className="picasso-setting-list"><div className="picasso-setting-row"><div className="picasso-setting-copy"><b>测试邮箱</b><small>向该地址发送一封测试邮件，用于检查邮件通知能否正常送达。</small></div><div className="picasso-setting-editor inline-field-action"><div className="setting-input-wrap"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="test@example.com" /></div><button className="primary" disabled={busy || !email} onClick={async () => { setBusy(true); try { await api.sendTestEmail(email); onMessage("测试邮件已发送，请查收", "success"); } catch (error) { onMessage(error instanceof Error ? error.message : "测试邮件发送失败", "error"); } finally { setBusy(false); } }}>{busy ? "发送中…" : "发送"}</button></div></div></div></section>;
 }
 
-export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (message: string) => void; onDirtyChange: (dirty: boolean) => void }) {
+export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (message: string, tone: "success" | "error" | "info") => void; onDirtyChange: (dirty: boolean) => void }) {
   const [settings, setSettings] = useState<GlobalSetting[]>([]);
   const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
@@ -88,7 +89,7 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
   const load = useCallback(() => api.globalSettings().then((items) => {
     setSettings(items);
     setDraft(Object.fromEntries(items.map((item) => [item.key, displayValue(item)])));
-  }).catch((error: unknown) => onMessage(error instanceof Error ? error.message : "设置加载失败")), [onMessage]);
+  }).catch((error: unknown) => onMessage(error instanceof Error ? error.message : "设置加载失败", "error")), [onMessage]);
   useEffect(() => { load(); }, [load]);
   const runtimeGroup: SettingsGroup | null = useMemo(() => {
     const runtimeSettings = settings.filter((item) => item.group !== "站点信息" && item.group !== "页面配置" && item.group !== "安全设置" && item.group !== "第三方登录" && item.group !== NOTIFICATION_GROUP);
@@ -98,6 +99,7 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
       id: "runtime",
       title: "系统运行",
       description: "账户注册、操作频率、域名自动检查与后台处理参数",
+      icon: Cpu,
       sections: names.map((name) => ({ title: name, keys: runtimeSettings.filter((item) => item.group === name).map((item) => item.key) })),
     };
   }, [settings]);
@@ -108,6 +110,7 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
       id: "notifications",
       title: NOTIFICATION_GROUP,
       description: "配置通知发送方式、专用网络与邮件服务",
+      icon: Mail,
       sections: [
         { title: "Webhook 通知", keys: notificationSettings.filter((item) => !item.key.startsWith("smtp_")).map((item) => item.key) },
         { title: "邮件设置", keys: notificationSettings.filter((item) => item.key.startsWith("smtp_")).map((item) => item.key) },
@@ -138,10 +141,10 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
       setSettings(merged);
       setDraft(Object.fromEntries(merged.map((item) => [item.key, displayValue(item)])));
       dispatchEvent(new Event("site-config-updated"));
-      onMessage("设置已保存");
-    } catch (error) { onMessage(error instanceof Error ? error.message : "设置保存失败"); } finally { setSaving(false); }
+      onMessage("设置已保存", "success");
+    } catch (error) { onMessage(error instanceof Error ? error.message : "设置保存失败", "error"); } finally { setSaving(false); }
   };
-  return <div className="settings-route-shell picasso-settings"><aside className="settings-index" aria-label="系统设置分类"><div className="settings-index-title"><b>系统设置</b></div><nav>{groups.map((group) => <button key={group.id} className={group.id === activeGroup?.id ? "active" : ""} onClick={() => setActiveId(group.id)}><span>{group.title}</span></button>)}</nav></aside><div className="settings-route-main"><header className="picasso-settings-head"><div><h1>{activeGroup?.title || "系统设置"}</h1><p>{activeGroup?.description}</p></div><div className="admin-settings-actions">{dirty && <span className="unsaved-indicator"><i />有未保存的修改</span>}<button className="primary" onClick={save} disabled={saving || !dirty}>{saving && <LoaderCircle className="spin" size={16} />}保存设置</button></div></header><section className="picasso-settings-form">{sections.map((section) => <section className="picasso-setting-section" key={section.title || "default"}>
+  return <div className="settings-route-shell picasso-settings"><aside className="settings-index" aria-label="系统设置分类"><div className="settings-index-title"><b>系统设置</b></div><nav>{groups.map((group) => { const Icon = group.icon; return <button key={group.id} className={group.id === activeGroup?.id ? "active" : ""} onClick={() => setActiveId(group.id)}><Icon size={16} aria-hidden="true" /><span>{group.title}</span></button>; })}</nav></aside><div className="settings-route-main"><header className="picasso-settings-head"><div><h1>{activeGroup?.title || "系统设置"}</h1><p>{activeGroup?.description}</p></div><div className="admin-settings-actions">{dirty && <span className="unsaved-indicator"><i />有未保存的修改</span>}<button className="primary" onClick={save} disabled={saving || !dirty}>{saving && <LoaderCircle className="spin" size={16} />}保存设置</button></div></header><section className="picasso-settings-form">{sections.map((section) => <section className="picasso-setting-section" key={section.title || "default"}>
     {section.title && <header className={section.enabledKey ? "oauth-provider-heading" : undefined}><h2>{section.title}</h2>{section.enabledKey && <Switch.Root className="switch" aria-label={`启用 ${section.title} 登录`} checked={Boolean(draft[section.enabledKey])} disabled={saving} onCheckedChange={(value) => change(section.enabledKey!, value)}><Switch.Thumb className="switch-thumb" /></Switch.Root>}</header>}
     {section.settings.some((setting) => RATE_LIMIT_KEYS.has(setting.key)) ? <RateLimitSettings settings={section.settings} draft={draft} onChange={change} /> : <div className="picasso-setting-list">{section.settings.map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div>}
   </section>)}{activeGroup?.id === "notifications" && <TestEmailControl onMessage={onMessage} />}{!settings.length && <div className="empty">正在读取设置…</div>}</section></div></div>;

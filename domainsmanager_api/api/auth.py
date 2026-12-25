@@ -214,11 +214,12 @@ async def register(
                     str(body.email), link, request.app.state.settings, session_factory
                 )
             except ValueError as error:
+                # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
                 raise HTTPException(
                     status_code=422,
                     detail={
                         "code": "email_verification_configuration_error",
-                        "message": str(error),
+                        "message": "email verification is currently unavailable",
                     },
                 ) from error
             result = AuthenticationResult(
@@ -351,11 +352,12 @@ async def update_me(
                 str(request.email), link, settings, resources.sessions
             )
         except ValueError as error:
+            # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
             raise HTTPException(
                 status_code=422,
                 detail={
                     "code": "email_verification_configuration_error",
-                    "message": str(error),
+                    "message": "email verification is currently unavailable",
                 },
             ) from error
         return user_response(await auth.get_user(current.user.id))
@@ -424,11 +426,12 @@ async def resend_email_verification(
             user.pending_email, link, settings, resources.sessions
         )
     except ValueError as error:
+        # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "email_verification_configuration_error",
-                "message": str(error),
+                "message": "email verification is currently unavailable",
             },
         ) from error
     return EmailVerificationResponse(status="pending", pending_email=user.pending_email)

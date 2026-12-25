@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_api.dependencies import (
@@ -22,6 +22,7 @@ from domainsmanager_api.global_setting_registry import (
     GLOBAL_SETTING_BY_KEY,
     GLOBAL_SETTINGS,
 )
+from domainsmanager_api.notifier import send_test_email
 from domainsmanager_api.operations import collect_operational_metrics
 from domainsmanager_api.schemas.admin import (
     AdminSessionPageResponse,
@@ -54,7 +55,6 @@ from domainsmanager_api.schemas.global_settings import (
     TestEmailRequest,
     TestEmailResponse,
 )
-from domainsmanager_api.notifier import send_test_email
 from domainsmanager_api.schemas.refresh_policy import (
     RefreshPolicyPatch,
     RefreshPolicyResponse,
@@ -93,10 +93,13 @@ async def test_email(
 ) -> TestEmailResponse:
     try:
         await send_test_email(str(body.email), settings, resources.sessions)
-    except Exception as error:  # noqa: BLE001 - SMTP errors must be sanitised at the API boundary
+    except Exception as error:
         raise HTTPException(
             status_code=422,
-            detail={"code": "test_email_failed", "message": "test email could not be sent"},
+            detail={
+                "code": "test_email_failed",
+                "message": "test email could not be sent",
+            },
         ) from error
     return TestEmailResponse()
 
@@ -367,10 +370,7 @@ async def update_global_settings(
                 status_code=409,
                 detail={"code": "version_conflict", "message": "setting has changed"},
             )
-    overrides = {
-        key: item.value
-        for key, item in items.items()
-    }
+    overrides = {key: item.value for key, item in items.items()}
     current = {
         row.key: setting_value(GLOBAL_SETTING_BY_KEY[row.key], row.value)
         for row in (
@@ -471,9 +471,7 @@ async def update_global_setting(
             status_code=422,
             detail={"code": "validation_error", "message": "setting value is invalid"},
         )
-    if not await valid_runtime_setting_combination(
-        session, settings, key, body.value
-    ):
+    if not await valid_runtime_setting_combination(session, settings, key, body.value):
         raise HTTPException(
             status_code=422,
             detail={
@@ -1022,6 +1020,7 @@ async def list_security_audit_events(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     event_type: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
     actor_user_id: UUID | None = None,
+    actor_username: Annotated[str | None, Query(max_length=128)] = None,
     occurred_from: datetime | None = None,
     occurred_to: datetime | None = None,
 ) -> SecurityAuditEventPageResponse:
@@ -1030,6 +1029,16 @@ async def list_security_audit_events(
         filters.append(SecurityAuditEvent.event_type == event_type)
     if actor_user_id:
         filters.append(SecurityAuditEvent.actor_user_id == actor_user_id)
+    if actor_username and actor_username.strip():
+        # 允许管理端按操作者用户名直接筛选，避免要求管理员手工查找和粘贴 UUID。
+        normalized_actor = actor_username.strip()
+        filters.append(
+            SecurityAuditEvent.actor_user_id.in_(
+                select(AppUser.id).where(
+                    AppUser.username.ilike(f"%{normalized_actor}%")
+                )
+            )
+        )
     if occurred_from:
         filters.append(SecurityAuditEvent.occurred_at >= occurred_from)
     if occurred_to:
@@ -1128,6 +1137,8 @@ async def list_domain_checks_as_admin(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     domain_id: UUID | None = None,
     user_id: UUID | None = None,
+    domain_query: Annotated[str | None, Query(max_length=253)] = None,
+    username: Annotated[str | None, Query(max_length=128)] = None,
     outcome: Literal[
         "success",
         "invalid_domain",
@@ -1148,6 +1159,22 @@ async def list_domain_checks_as_admin(
         filters.append(DomainCheck.managed_domain_id == domain_id)
     if user_id is not None:
         filters.append(ManagedDomain.user_id == user_id)
+    if domain_query and domain_query.strip():
+        # 支持按域名关键词（兼容 ASCII 与 IDN）筛选检查记录，取代人工粘贴 UUID。
+        normalized_domain = domain_query.strip()
+        filters.append(
+            or_(
+                ManagedDomain.name_ascii.ilike(f"%{normalized_domain}%"),
+                ManagedDomain.name_unicode.ilike(f"%{normalized_domain}%"),
+            )
+        )
+    if username and username.strip():
+        normalized_user = username.strip()
+        filters.append(
+            ManagedDomain.user_id.in_(
+                select(AppUser.id).where(AppUser.username.ilike(f"%{normalized_user}%"))
+            )
+        )
     if outcome is not None:
         filters.append(DomainCheck.outcome == outcome)
     if protocol is not None:

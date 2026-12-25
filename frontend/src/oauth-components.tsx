@@ -157,7 +157,7 @@ export function OAuthBindings({ passwordEnabled }: { passwordEnabled: boolean })
   </section>;
 }
 
-export function AccountPassword({ user, onUser, onMessage }: { user: User; onUser: (user: User) => void; onMessage: (message: string) => void }) {
+export function AccountPassword({ user, onUser, onMessage }: { user: User; onUser: (user: User) => void; onMessage: (message: string, tone: "success" | "error" | "info") => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const enabled = user.password_auth_enabled;
@@ -174,7 +174,7 @@ export function AccountPassword({ user, onUser, onMessage }: { user: User; onUse
       // 修改密码会轮换会话凭据，通过现有刷新流程恢复内存中的访问令牌。
       if (!await api.restoreTokens()) { location.reload(); return; }
       onUser({ ...user, password_auth_enabled: true }); form.reset();
-      onMessage(enabled ? "密码已更新，其他会话已被撤销" : "密码已设置，可使用用户名和密码登录");
+      onMessage(enabled ? "密码已更新，其他会话已被撤销" : "密码已设置，可使用用户名和密码登录", "success");
     } catch (error) { setError(errorText(error)); }
     finally { setBusy(false); }
   };

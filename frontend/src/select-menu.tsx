@@ -6,6 +6,7 @@ export function SelectMenu({
   onChange,
   options,
   ariaLabel,
+  "aria-label": ariaLabelProp,
   className = "field-select",
   disabled,
 }: {
@@ -13,14 +14,17 @@ export function SelectMenu({
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
   ariaLabel?: string;
+  "aria-label"?: string;
   className?: string;
   disabled?: boolean;
 }) {
   const selected = options.find((option) => option.value === value);
+  // 同时兼容 aria-label 与 ariaLabel，确保下拉按钮始终具备可读的无障碍名称。
+  const accessibleLabel = ariaLabelProp ?? ariaLabel;
   return (
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger asChild disabled={disabled}>
-        <button type="button" className={className} aria-label={ariaLabel} disabled={disabled}>
+        <button type="button" className={className} aria-label={accessibleLabel} disabled={disabled}>
           <span>{selected?.label ?? options[0]?.label ?? ""}</span>
           <ChevronDown size={15} aria-hidden />
         </button>
