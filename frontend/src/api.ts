@@ -100,7 +100,9 @@ export class ApiError extends Error {
 class ApiClient {
   private tokens: Tokens | null = null;
   private refreshInFlight: Promise<Tokens> | null = null;
+  private onUnauthorized: (() => void) | null = null;
   setTokens(tokens: Tokens | null) { this.tokens = tokens; }
+  setOnUnauthorized(handler: (() => void) | null) { this.onUnauthorized = handler; }
   async restoreTokens() { try { const tokens = await this.refresh(); this.setTokens(tokens); return tokens; } catch { this.setTokens(null); return null; } }
   private async request<T>(path: string, init: RequestInit = {}, retry = true): Promise<{ data: T; etag: string | null }> {
     const headers = new Headers(init.headers); headers.set("Accept", "application/json");
@@ -108,7 +110,11 @@ class ApiClient {
     if (this.tokens) headers.set("Authorization", `Bearer ${this.tokens.access_token}`);
     let response = await fetch(`/api/v1${path}`, { ...init, headers });
     if (response.status === 401 && retry && path !== "/auth/token/refresh") {
-      try { const refreshed = await this.refresh(); this.setTokens(refreshed); return this.request(path, init, false); } catch { this.setTokens(null); }
+      try { const refreshed = await this.refresh(); this.setTokens(refreshed); return this.request(path, init, false); } catch {
+        // 刷新令牌失效或会话被吊销时通知顶层应用退回登录页，避免用户停留在已失效的控制台。
+        this.setTokens(null);
+        this.onUnauthorized?.();
+      }
     }
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as ApiErrorBody;
@@ -131,8 +137,8 @@ class ApiClient {
   }
   captcha(operation: "login" | "register") { return this.request<{ image: string; token: string }>(`/anti-bot/captcha?operation=${operation}`, {}, false).then((r) => r.data); }
   powChallenge(operation: "create_domain" | "refresh_domain") { return this.request<Record<string, unknown>>(`/anti-bot/pow?operation=${operation}`, {}, false).then((r) => r.data); }
-  login(username: string, password: string, captcha?: { token: string; answer: string }, turnstileToken?: string) { const body = new URLSearchParams({ username, password, ...(captcha ? { captcha_token: captcha.token, captcha_answer: captcha.answer } : {}), ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) }); return this.request<AuthResult>("/auth/login", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body }).then((r) => r.data); }
-  register(username: string, password: string, email?: string, captcha?: { token: string; answer: string }, turnstileToken?: string) { return this.request<AuthResult>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, email: email || null, ...(captcha ? { captcha_token: captcha.token, captcha_answer: captcha.answer } : {}), ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) }) }).then((r) => r.data); }
+  login(username: string, password: string, captcha?: { token: string; answer: string }, turnstileToken?: string) { const body = new URLSearchParams({ username, password, ...(captcha ? { captcha_token: captcha.token, captcha_answer: captcha.answer } : {}), ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) }); return this.request<AuthResult>("/auth/login", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body }, false).then((r) => r.data); }
+  register(username: string, password: string, email?: string, captcha?: { token: string; answer: string }, turnstileToken?: string) { return this.request<AuthResult>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, email: email || null, ...(captcha ? { captcha_token: captcha.token, captcha_answer: captcha.answer } : {}), ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) }) }, false).then((r) => r.data); }
   async logout() { await this.request<void>("/auth/logout", { method: "POST" }, false).catch(() => undefined); this.setTokens(null); }
   me() { return this.request<User>("/auth/me").then((r) => r.data); }
   setInitialUsername(username: string) { return this.request<User>("/auth/me/username", { method: "POST", body: JSON.stringify({ username }) }).then((r) => r.data); }

@@ -58,6 +58,24 @@ def test_oauth_empty_state_and_cors(tmp_path: Path) -> None:
         assert (
             preflight.headers["access-control-allow-origin"] == "http://localhost:5173"
         )
+        put_preflight = client.options(
+            "/api/v1/admin/settings",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "PUT",
+                "Access-Control-Request-Headers": "Authorization, Content-Type",
+            },
+        )
+        assert put_preflight.status_code == 200
+        delete_preflight = client.options(
+            "/api/v1/admin/domains/00000000-0000-0000-0000-000000000000",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "DELETE",
+                "Access-Control-Request-Headers": "Authorization, X-Confirm-Action",
+            },
+        )
+        assert delete_preflight.status_code == 200
 
 
 def test_frontend_routes_assets_and_reserved_paths(tmp_path: Path) -> None:

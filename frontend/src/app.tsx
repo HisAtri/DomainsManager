@@ -483,6 +483,16 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    api.setOnUnauthorized(() => {
+      setUser(null);
+      setSettingsDirty(false);
+      setPendingRoute(null);
+      notify("登录已失效，请重新登录。", "error");
+    });
+    return () => api.setOnUnauthorized(null);
+  }, [notify]);
+
+  useEffect(() => {
     api
       .restoreTokens()
       .then((tokens) =>
@@ -2900,9 +2910,10 @@ function SettingsPage({
                       : "未验证，邮件通知不会发送。"}
                 </small>
               </div>
-              <div className={needsEmailVerification ? "personal-setting-control inline-field-action" : "personal-setting-control"}>
+              <div className={user.pending_email ? "personal-setting-control inline-field-action" : "personal-setting-control"}>
                 <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" />
-                {needsEmailVerification && (
+                {/* 后端重发验证邮件接口严格要求存在 pending_email，仅在待验证状态下展示重发按钮。 */}
+                {user.pending_email && (
                   <button
                     className="secondary"
                     disabled={resendBusy || resendCooldown > 0}
@@ -3918,6 +3929,12 @@ function AdminDomainDetail({
     }
   }
 
+  async function reloadResults() {
+    await load();
+    // 管理端暂无跨用户任务查询接口，点击重新加载结果后清除临时排队态，避免强制刷新按钮永久禁用。
+    setTask(null);
+  }
+
   async function refresh() {
     try {
       const queued = await api.refreshAdminDomain(domain.id);
@@ -3976,7 +3993,7 @@ function AdminDomainDetail({
           <div className="task-inline">
             <span>刷新任务</span>
             <Status status={task.status} />
-            <button className="text-button" onClick={load}>
+            <button className="text-button" onClick={reloadResults}>
               重新加载结果
             </button>
           </div>

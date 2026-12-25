@@ -82,8 +82,16 @@ def create_app(
             CORSMiddleware,
             allow_origins=effective_settings.cors_origins,
             allow_credentials=True,
-            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-Request-ID"],
+            # 管理端全局设置保存使用 PUT，管理端软删除域名需携带 X-Confirm-Action 请求头。
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Idempotency-Key",
+                "If-Match",
+                "X-Confirm-Action",
+                "X-Request-ID",
+            ],
         )
     app.add_middleware(
         RequestIdMiddleware,
