@@ -131,7 +131,7 @@ class DomainLookupService:
                     try:
                         info = self._parse_response(protocol, response, domain)
                         info, registrar_response = await self._finalize_lookup(
-                            protocol, domain, info
+                            protocol, domain, info, force_refresh=force_refresh
                         )
                         return LookupResult(
                             domain=domain,
@@ -201,7 +201,7 @@ class DomainLookupService:
                 with suppress(Exception):
                     await self._responses.save(response)
                 info, registrar_response = await self._finalize_lookup(
-                    protocol, domain, info
+                    protocol, domain, info, force_refresh=force_refresh
                 )
                 return LookupResult(
                     domain=domain,
@@ -280,15 +280,19 @@ class DomainLookupService:
         protocol: LookupProtocol,
         domain: NormalizedDomain,
         info: DomainInfo,
+        *,
+        force_refresh: bool = False,
     ) -> tuple[DomainInfo, RawLookupResponse | None]:
         if protocol == "rdap":
-            return await self._enrich_rdap(domain, info)
+            return await self._enrich_rdap(domain, info, force_refresh=force_refresh)
         return self._with_expiration_status(info), None
 
     async def _enrich_rdap(
         self,
         domain: NormalizedDomain,
         registry_info: DomainInfo,
+        *,
+        force_refresh: bool = False,
     ) -> tuple[DomainInfo, RawLookupResponse | None]:
         """Fetch the registry-advertised registrar RDAP document when available."""
         if registry_info.expiration_status == "released":
@@ -299,11 +303,16 @@ class DomainLookupService:
         if related_url is None or not isinstance(client, RdapClient) or parser is None:
             return self._with_expiration_status(registry_info), None
         try:
-            response = await self._responses.get_fresh(
-                domain.registrable_domain,
-                "rdap",
-                self._clock(),
-                rdap_role="registrar",
+            # 强制刷新时跳过注册商 RDAP 缓存，避免域名续费后仍返回旧的 registrar_expires_at。
+            response = (
+                None
+                if force_refresh
+                else await self._responses.get_fresh(
+                    domain.registrable_domain,
+                    "rdap",
+                    self._clock(),
+                    rdap_role="registrar",
+                )
             )
             if response is None:
                 response = await client.query_related(domain, related_url)

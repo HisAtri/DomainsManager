@@ -447,7 +447,11 @@ class SqlAlchemyTaskRepository:
         task.source_check_id = latest.id
         task.result_code = "data_fresh"
         task.result_message = result_message[:512]
-        task.fresh_until = fresh_until
+        # 新鲜度截止时间应基于上次真实成功检查时间（latest.checked_at）计算，而非本次短路时间。
+        ttl = at - fresh_after
+        task.fresh_until = (
+            as_utc(latest.checked_at) + ttl if ttl > timedelta(0) else fresh_until
+        )
         task.completed_at = at
         task.lease_token = None
         task.lease_owner = None

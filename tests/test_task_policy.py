@@ -539,29 +539,47 @@ async def test_worker_marks_recent_success_as_info_without_another_lookup(
                 )
             )
             await uow.commit()
+        current_time = now
         lookup = DelayedLookup(
-            [successful_outcome(expires_at=now + timedelta(days=30))]
+            [
+                successful_outcome(expires_at=now + timedelta(days=30)),
+                successful_outcome(expires_at=now + timedelta(days=365)),
+            ]
         )
         service = RefreshTaskService(
             unit_of_work=factory,
             lookup=lookup,
-            clock=lambda: now,
+            clock=lambda: current_time,
             policy=TaskExecutionPolicy(successful_refresh_ttl=timedelta(minutes=30)),
         )
         await service.enqueue(
             user_id, domain_id, force_refresh=False, idempotency_key="fresh-first-key"
         )
         assert await service.run_once("worker-1")
+        # 10 分钟后的非强制刷新应命中新鲜度短路，且 fresh_until 必须基于首次检查时间计算。
+        current_time = now + timedelta(minutes=10)
         second = await service.enqueue(
-            user_id, domain_id, force_refresh=True, idempotency_key="fresh-second-key"
+            user_id, domain_id, force_refresh=False, idempotency_key="fresh-second-key"
         )
         assert await service.run_once("worker-1")
-        assert len(lookup._outcomes) == 0
+        assert len(lookup._outcomes) == 1
         task = await service.get(user_id, second.id)
         assert task.status == "info"
         assert task.result_code == "data_fresh"
         assert task.result_message == "距上次成功刷新不足30分钟"
         assert task.source_check_id is not None
         assert task.check_id is None
+        assert task.fresh_until == now + timedelta(minutes=30)
+
+        # 强制刷新（force_refresh=True）即使仍在 TTL 内也必须跳过短路执行真实查询。
+        forced = await service.enqueue(
+            user_id, domain_id, force_refresh=True, idempotency_key="fresh-forced-key"
+        )
+        assert await service.run_once("worker-1")
+        assert len(lookup._outcomes) == 0
+        forced_task = await service.get(user_id, forced.id)
+        assert forced_task.status == "success"
+        assert forced_task.result_code == "refreshed"
+        assert forced_task.check_id is not None
     finally:
         await engine.dispose()

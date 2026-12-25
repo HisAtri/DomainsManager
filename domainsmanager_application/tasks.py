@@ -280,18 +280,21 @@ class RefreshTaskService:
         completed = self._clock()
         ttl_seconds = await self.get_successful_refresh_ttl_seconds()
         ttl = timedelta(seconds=ttl_seconds)
-        async with self._unit_of_work() as uow:
-            if await uow.tasks.complete_if_fresh(
-                task.id,
-                task.lease_token,
-                completed,
-                fresh_after=completed - ttl,
-                fresh_until=completed + ttl,
-                next_check_at=completed + self._policy.successful_check_interval,
-                result_message=self._fresh_message(ttl),
-            ):
-                await uow.commit()
-                return True
+        # 仅非强制刷新（普通手动刷新/定时刷新）允许命中新鲜度短路；
+        # 管理员强制刷新与到期回填（force_refresh=True）必须穿透到上游查询。
+        if not task.force_refresh and ttl_seconds > 0:
+            async with self._unit_of_work() as uow:
+                if await uow.tasks.complete_if_fresh(
+                    task.id,
+                    task.lease_token,
+                    completed,
+                    fresh_after=completed - ttl,
+                    fresh_until=completed + ttl,
+                    next_check_at=completed + self._policy.successful_check_interval,
+                    result_message=self._fresh_message(ttl),
+                ):
+                    await uow.commit()
+                    return True
         started = monotonic()
         stop_heartbeat = asyncio.Event()
         heartbeat = asyncio.create_task(
