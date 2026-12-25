@@ -234,6 +234,7 @@ class ManagedDomain(TimestampMixin, Base):
         UniqueConstraint("user_id", "name_ascii"),
         Index("ix_managed_domain_schedule", "monitor_enabled", "next_check_at"),
         Index("ix_managed_domain_expires_at", "expires_at"),
+        Index("ix_managed_domain_registrar_expires_at", "registrar_expires_at"),
         Index(
             "ix_managed_domain_user_active_name",
             "user_id",
@@ -325,6 +326,7 @@ class DomainRefreshTask(TimestampMixin, Base):
         Index(
             "ix_domain_refresh_task_domain_created", "managed_domain_id", "created_at"
         ),
+        Index("ix_domain_refresh_task_user_created", "user_id", "created_at", "id"),
         Index(
             "uq_domain_refresh_task_active_domain",
             "managed_domain_id",
@@ -351,7 +353,9 @@ class DomainRefreshTask(TimestampMixin, Base):
     )
     force_refresh: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=5, server_default="5"
+    )
     available_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -384,7 +388,9 @@ class EndpointRequestGate(Base):
     protocol: Mapped[str] = mapped_column(String(16), primary_key=True)
     endpoint: Mapped[str] = mapped_column(String(2048), primary_key=True)
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failure_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     lease_token: Mapped[UUID | None] = mapped_column(Uuid)
     lease_owner: Mapped[str | None] = mapped_column(String(128))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -424,7 +430,9 @@ class GlobalSetting(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
-    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
     updated_by_user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL")
     )
