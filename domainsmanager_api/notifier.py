@@ -26,7 +26,8 @@ from domainsmanager_application.notifications import (
 from domainsmanager_persistence.models import GlobalSetting
 
 NOTIFICATION_CONFIGURATION_KEYS = frozenset(
-    key for key, definition in GLOBAL_SETTING_BY_KEY.items()
+    key
+    for key, definition in GLOBAL_SETTING_BY_KEY.items()
     if definition.group == "通知设置"
 )
 LEGACY_SMTP_KEYS = frozenset({"smtp_starttls"})
@@ -40,7 +41,11 @@ async def delivery_settings(
             row.key: row.value
             for row in (
                 await session.execute(
-                    select(GlobalSetting).where(GlobalSetting.key.in_(NOTIFICATION_CONFIGURATION_KEYS | LEGACY_SMTP_KEYS))
+                    select(GlobalSetting).where(
+                        GlobalSetting.key.in_(
+                            NOTIFICATION_CONFIGURATION_KEYS | LEGACY_SMTP_KEYS
+                        )
+                    )
                 )
             ).scalars()
         }
@@ -74,26 +79,29 @@ async def deliver(
         url = message.channel_config.get("webhook_url")
         if not isinstance(url, str):
             raise NotificationDeliveryFailure(
-                "configuration_error", "Webhook endpoint is not configured", retryable=False
+                "configuration_error",
+                "Webhook endpoint is not configured",
+                retryable=False,
             )
         try:
-            async with httpx.AsyncClient(
-                proxy=settings.webhook_proxy_url or None,
-                trust_env=False,
-                verify=True,
-                follow_redirects=False,
-                timeout=settings.notification_delivery_timeout_seconds,
-            ) as client, client.stream(
-                "POST",
-                url,
-                json=message.payload,
-                headers={"User-Agent": "DomainsManager-Webhooks/1.0"},
-            ) as response:
+            async with (
+                httpx.AsyncClient(
+                    proxy=settings.webhook_proxy_url or None,
+                    trust_env=False,
+                    verify=True,
+                    follow_redirects=False,
+                    timeout=settings.notification_delivery_timeout_seconds,
+                ) as client,
+                client.stream(
+                    "POST",
+                    url,
+                    json=message.payload,
+                    headers={"User-Agent": "DomainsManager-Webhooks/1.0"},
+                ) as response,
+            ):
                 status_code = response.status_code
                 retry_after = (
-                    response.headers.get("Retry-After")
-                    if status_code == 429
-                    else None
+                    response.headers.get("Retry-After") if status_code == 429 else None
                 )
         except httpx.ProxyError as error:
             raise NotificationDeliveryFailure(
@@ -120,18 +128,23 @@ async def deliver(
             return NotificationDeliveryResult("success", status_code)
         if status_code in {301, 302}:
             raise NotificationDeliveryFailure(
-                "redirect_rejected", "Webhook redirect was rejected",
-                response_status_code=status_code, retryable=False,
+                "redirect_rejected",
+                "Webhook redirect was rejected",
+                response_status_code=status_code,
+                retryable=False,
             )
         if status_code == 429:
             raise NotificationDeliveryFailure(
-                "rate_limited", "Webhook endpoint rate limited the request",
-                response_status_code=status_code, retryable=True,
+                "rate_limited",
+                "Webhook endpoint rate limited the request",
+                response_status_code=status_code,
+                retryable=True,
                 retry_after=_parse_retry_after(retry_after),
             )
         status_class = f"{status_code // 100}**"
         raise NotificationDeliveryFailure(
-            "http_error", f"Webhook endpoint returned {status_class}",
+            "http_error",
+            f"Webhook endpoint returned {status_class}",
             response_status_code=status_code,
             retryable=status_code == 408 or 500 <= status_code < 600,
         )
@@ -220,13 +233,21 @@ async def _site_name(
         configured = await session.scalar(
             select(GlobalSetting.value).where(GlobalSetting.key == definition.key)
         )
-    return configured.strip() if configured and configured.strip() else str(definition.default(settings))
+    return (
+        configured.strip()
+        if configured and configured.strip()
+        else str(definition.default(settings))
+    )
 
 
 def _send_email(message: OutboxMessage, settings: Settings, site_name: str) -> None:
     rendered = render_notification_email(message.payload, site_name=site_name)
     _send_rendered_email(
-        message.recipient_email, rendered.subject, rendered.text, rendered.html, settings
+        message.recipient_email,
+        rendered.subject,
+        rendered.text,
+        rendered.html,
+        settings,
     )
 
 
@@ -245,10 +266,31 @@ def _send_rendered_email(
     email.set_content(text)
     email.add_alternative(html, subtype="html")
     username = settings.smtp_username or settings.smtp_from
-    client_factory = smtplib.SMTP_SSL if settings.smtp_encryption == "ssl_tls" else smtplib.SMTP
-    with client_factory(settings.smtp_host, settings.smtp_port, timeout=settings.notification_delivery_timeout_seconds) as client:
+    raw_password = settings.smtp_password
+    # 从环境变量读取时 smtp_password 为 Pydantic SecretStr，需先解包再传入 smtplib.login。
+    password = (
+        raw_password.get_secret_value()
+        if hasattr(raw_password, "get_secret_value")
+        else raw_password
+    )
+    # 显式使用系统默认 CA 信任链与主机名校验，避免 smtplib 默认跳过 TLS 证书验证。
+    tls_context = ssl.create_default_context()
+    if settings.smtp_encryption == "ssl_tls":
+        client_cm = smtplib.SMTP_SSL(
+            settings.smtp_host,
+            settings.smtp_port,
+            timeout=settings.notification_delivery_timeout_seconds,
+            context=tls_context,
+        )
+    else:
+        client_cm = smtplib.SMTP(
+            settings.smtp_host,
+            settings.smtp_port,
+            timeout=settings.notification_delivery_timeout_seconds,
+        )
+    with client_cm as client:
         if settings.smtp_encryption == "starttls":
-            client.starttls()
-        if username and settings.smtp_password:
-            client.login(username, settings.smtp_password)
+            client.starttls(context=tls_context)
+        if username and password:
+            client.login(username, password)
         client.send_message(email)

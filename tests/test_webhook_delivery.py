@@ -64,7 +64,9 @@ def message() -> OutboxMessage:
 
 
 @pytest.mark.asyncio
-async def test_webhook_streams_headers_only_and_uses_only_admin_proxy(monkeypatch) -> None:
+async def test_webhook_streams_headers_only_and_uses_only_admin_proxy(
+    monkeypatch,
+) -> None:
     settings = Settings(
         _env_file=None,
         webhook_proxy_url="socks5://proxy.example.test:1080",
@@ -146,3 +148,62 @@ def test_webhook_rule_rejects_unsafe_endpoint_urls(url: str) -> None:
                 "webhook_url": url,
             }
         )
+
+
+@pytest.mark.parametrize("encryption", ["starttls", "ssl_tls"])
+def test_smtp_unwraps_secret_password_and_verifies_tls_certificates(
+    monkeypatch: pytest.MonkeyPatch, encryption: str
+) -> None:
+    import ssl
+
+    captured: dict[str, Any] = {}
+
+    class FakeSmtp:
+        def __init__(self, host: str, port: int, *, timeout: float, context=None):
+            captured["host"] = host
+            captured["port"] = port
+            captured["timeout"] = timeout
+            captured["init_context"] = context
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def starttls(self, *, context=None) -> None:
+            captured["starttls_context"] = context
+
+        def login(self, username: str, password: str) -> None:
+            captured["login"] = (username, password)
+
+        def send_message(self, email) -> None:
+            captured["subject"] = email["Subject"]
+
+    monkeypatch.setattr(notifier.smtplib, "SMTP", FakeSmtp)
+    monkeypatch.setattr(notifier.smtplib, "SMTP_SSL", FakeSmtp)
+
+    settings = Settings(
+        _env_file=None,
+        smtp_enabled=True,
+        smtp_host="smtp.example.test",
+        smtp_port=465 if encryption == "ssl_tls" else 587,
+        smtp_encryption=encryption,
+        smtp_from="noreply@example.test",
+        smtp_username="mailer",
+        smtp_password="plain-secret-value",
+    )
+    notifier._send_rendered_email(
+        "user@example.test", "Test Subject", "plain body", "<p>html</p>", settings
+    )
+
+    assert captured["login"] == ("mailer", "plain-secret-value")
+    assert captured["subject"] == "Test Subject"
+    tls_context = (
+        captured["init_context"]
+        if encryption == "ssl_tls"
+        else captured["starttls_context"]
+    )
+    assert isinstance(tls_context, ssl.SSLContext)
+    assert tls_context.verify_mode == ssl.CERT_REQUIRED
+    assert tls_context.check_hostname is True
