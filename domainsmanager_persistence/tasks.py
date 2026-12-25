@@ -612,12 +612,14 @@ class SqlAlchemyTaskRepository:
             if rule.days_before is not None and expires_at <= at + timedelta(
                 days=rule.days_before
             ):
+                # 全局规则可匹配多个域名，去重键必须包含 managed_domain_id，
+                # 否则同一天到期的其他域名会因唯一约束冲突被静默丢弃。
                 await self._add_outbox(
                     rule,
                     task,
                     check,
                     "domain.expiration_warning",
-                    f"{rule.id}:{expires_at.date()}:{rule.days_before}",
+                    f"{rule.id}:{task.managed_domain_id}:{expires_at.date()}:{rule.days_before}",
                     {
                         "domain_id": str(task.managed_domain_id),
                         "check_id": str(check.id),
