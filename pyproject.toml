@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "domainsmanager"
 version = "0.1.0"
-description = "Add your description here"
+description = "Self-hosted domain portfolio monitoring, RDAP/WHOIS lookup, and expiration notification service."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -77,6 +77,7 @@ exclude = ["modules/qwhois.py"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = ["--strict-markers", "--timeout=15"]
 markers = [
     "unit: isolated unit tests",
@@ -105,10 +106,6 @@ omit = ["*/__pycache__/*"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-
-[[tool.uv.index]]
-url="https://pypi.tuna.tsinghua.edu.cn/simple"
-default=true
 
 [dependency-groups]
 dev = [

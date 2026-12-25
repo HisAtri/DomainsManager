@@ -245,6 +245,7 @@ async def get_refresh_policy(
 )
 async def update_refresh_policy(
     body: RefreshPolicyPatch,
+    request: Request,
     admin: AdminUserDependency,
     context: AuthContextDependency,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -292,6 +293,8 @@ async def update_refresh_policy(
         )
     )
     await session.commit()
+    # 更新刷新策略后立即重载进程内全局策略，与 PUT /admin/settings 行为保持一致。
+    await request.app.state.resources.reload_global_policies()
     return RefreshPolicyResponse(
         successful_refresh_ttl_seconds=body.successful_refresh_ttl_seconds
     )
