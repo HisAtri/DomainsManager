@@ -253,7 +253,24 @@ class SqlAlchemyDomainRepository:
                 version=ManagedDomain.version + 1,
             )
         )
-        return result.rowcount == 1
+        if result.rowcount != 1:
+            return False
+        # 软删除域名时同步结束尚未开始的排队刷新任务，释放活跃任务槽位并防止僵尸任务滞留。
+        await self._session.execute(
+            update(DomainRefreshTask)
+            .where(
+                DomainRefreshTask.managed_domain_id == domain_id,
+                DomainRefreshTask.status == "queued",
+            )
+            .values(
+                status="info",
+                result_code="domain_deleted",
+                result_message="Domain was deleted before refresh started",
+                completed_at=at,
+                updated_at=at,
+            )
+        )
+        return True
 
     async def claim_due(
         self, now: datetime, next_check_at: datetime, limit: int

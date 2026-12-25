@@ -261,7 +261,8 @@ class SqlAlchemyTaskRepository:
             .join(
                 ManagedDomain, ManagedDomain.id == DomainRefreshTask.managed_domain_id
             )
-            .where(claimable)
+            # 过滤已软删除域名，避免 Worker 认领并继续对已删除域名发起外部查询。
+            .where(claimable, ManagedDomain.deleted_at.is_(None))
             .order_by(DomainRefreshTask.created_at)
             .limit(1)
             .with_for_update(skip_locked=True, of=DomainRefreshTask)
@@ -544,6 +545,8 @@ class SqlAlchemyTaskRepository:
                     select(NotificationRule).where(
                         NotificationRule.user_id == task.user_id,
                         NotificationRule.is_enabled.is_(True),
+                        # 排除已软删除规则，避免生成永远无法被 Notifier 认领的孤儿 Outbox 记录。
+                        NotificationRule.deleted_at.is_(None),
                         NotificationRule.event_type == event_type,
                         or_(
                             NotificationRule.managed_domain_id.is_(None),
@@ -593,6 +596,8 @@ class SqlAlchemyTaskRepository:
                     select(NotificationRule).where(
                         NotificationRule.user_id == task.user_id,
                         NotificationRule.is_enabled.is_(True),
+                        # 排除已软删除规则，与 claim_outbox() 过滤条件保持一致。
+                        NotificationRule.deleted_at.is_(None),
                         NotificationRule.event_type == "domain.expiration_warning",
                         or_(
                             NotificationRule.managed_domain_id.is_(None),

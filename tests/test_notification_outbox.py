@@ -296,3 +296,151 @@ async def test_global_expiration_rule_queues_each_domain_expiring_same_day(
         assert domain_ids == {domain_a, domain_b}
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_soft_deleted_rules_and_domains_are_skipped_by_tasks(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_application.tasks import RefreshTaskRecord
+
+    database = sqlite_database(tmp_path / "soft-delete-filters.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 8, 24, tzinfo=UTC)
+    user_id = uuid4()
+    active_domain_id, deleted_domain_id = uuid4(), uuid4()
+    deleted_rule_id = uuid4()
+    active_task_id, deleted_task_id = uuid4(), uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="sd-owner",
+                    username_normalized="sd-owner",
+                    password_hash="hash",
+                    email="sd@example.test",
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=active_domain_id,
+                    user_id=user_id,
+                    name_ascii="active.com",
+                    name_unicode="active.com",
+                    registrable_domain="active.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=deleted_domain_id,
+                    user_id=user_id,
+                    name_ascii="deleted.com",
+                    name_unicode="deleted.com",
+                    registrable_domain="deleted.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                    deleted_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=deleted_rule_id,
+                    user_id=user_id,
+                    managed_domain_id=None,
+                    event_type="domain.expiration_warning",
+                    days_before=30,
+                    channel="webhook",
+                    webhook_name="Deleted rule",
+                    channel_config={"webhook_url": "https://hooks.example.test/del"},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                    deleted_at=now,
+                )
+            )
+        async with factory() as uow:
+            for task_id, domain_id, name, key in (
+                (deleted_task_id, deleted_domain_id, "deleted.com", "k-del"),
+                (active_task_id, active_domain_id, "active.com", "k-act"),
+            ):
+                await uow.tasks.add(
+                    RefreshTaskRecord(
+                        task_id,
+                        user_id,
+                        domain_id,
+                        name,
+                        "queued",
+                        False,
+                        0,
+                        now,
+                        now,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        now,
+                    ),
+                    key,
+                    "0" * 64,
+                    now + timedelta(days=1),
+                )
+            await uow.commit()
+
+        # Worker 应跳过已软删除域名的任务，仅认领未删除域名。
+        async with factory() as uow:
+            claimed = await uow.tasks.claim("worker-1", now, now + timedelta(minutes=5))
+            assert claimed is not None
+            assert claimed.id == active_task_id
+            await uow.tasks.complete_success(
+                claimed.id,
+                claimed.lease_token,
+                now,
+                50,
+                {
+                    "registrar_expires_at": (now + timedelta(days=5)).isoformat(),
+                    "expiration_status": "active",
+                    "statuses": ["ok"],
+                    "nameservers": [],
+                    "source": "rdap",
+                },
+                next_check_at=now + timedelta(hours=6),
+            )
+            await uow.commit()
+
+        # 已软删除域名的任务不会被再次认领，且软删除规则不会生成任何 Outbox 记录。
+        async with factory() as uow:
+            assert (
+                await uow.tasks.claim("worker-1", now, now + timedelta(minutes=5))
+                is None
+            )
+        async with engine.connect() as connection:
+            outbox_rows = (
+                await connection.execute(select(NotificationOutbox.id))
+            ).all()
+        assert outbox_rows == []
+    finally:
+        await engine.dispose()
