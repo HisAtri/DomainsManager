@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,8 @@ from uuid import UUID, uuid4
 from domainsmanager_application.auth import UnitOfWorkFactory
 from domainsmanager_application.domains import DomainNotFoundError
 from domainsmanager_lookup import DomainLookup, LookupOptions
+
+logger = logging.getLogger(__name__)
 
 
 class TaskError(RuntimeError):
@@ -33,6 +36,8 @@ class TaskExecutionPolicy:
     max_attempts: int = 5
     retry_base_delay: timedelta = timedelta(minutes=1)
     retry_max_delay: timedelta = timedelta(hours=1)
+    # 持续遭遇上游 429/503 限流时的最大延后总时长，超限后按失败收口避免任务无限循环阻塞域名。
+    max_rate_limit_deferral: timedelta = timedelta(hours=24)
 
     def retry_at(self, now: datetime, attempt_count: int) -> datetime:
         delay = min(
@@ -297,20 +302,58 @@ class RefreshTaskService:
                     return True
         started = monotonic()
         stop_heartbeat = asyncio.Event()
-        heartbeat = asyncio.create_task(
-            self._maintain_lease(task, stop_heartbeat), name=f"task-lease-{task.id}"
-        )
-        try:
-            outcome = await self._lookup.lookup(
+        lease_lost = asyncio.Event()
+        lookup_task = asyncio.create_task(
+            self._lookup.lookup(
                 [task.domain_name],
                 options=LookupOptions(force_refresh=task.force_refresh),
-            )
+            ),
+            name=f"task-lookup-{task.id}",
+        )
+        heartbeat = asyncio.create_task(
+            self._maintain_lease(task, stop_heartbeat, lease_lost, lookup_task),
+            name=f"task-lease-{task.id}",
+        )
+        outcome = None
+        unexpected_error: Exception | None = None
+        try:
+            outcome = await lookup_task
+        except asyncio.CancelledError:
+            # 仅当租约丢失触发内部取消时正常结束本轮；外部取消继续上抛。
+            if not lease_lost.is_set():
+                raise
+            return True
+        except Exception as error:  # noqa: BLE001 - 将非预期查询异常落盘为任务失败，避免任务卡死至租约过期
+            unexpected_error = error
         finally:
             stop_heartbeat.set()
-            await heartbeat
-        result = outcome[0]
+            try:
+                await heartbeat
+            except Exception:
+                logger.exception("Task lease heartbeat failed for task %s", task.id)
         completed = self._clock()
         duration_ms = int((monotonic() - started) * 1000)
+        if unexpected_error is not None:
+            retry_at = (
+                self._policy.retry_at(completed, task.attempt_count)
+                if task.attempt_count < task.max_attempts
+                else None
+            )
+            async with self._unit_of_work() as uow:
+                check = await uow.tasks.complete_failure(
+                    task.id,
+                    task.lease_token,
+                    completed,
+                    duration_ms,
+                    "unexpected_response",
+                    str(unexpected_error) or "unexpected lookup error",
+                    retry_at=retry_at,
+                )
+                if check is not None:
+                    await uow.commit()
+            return True
+        assert outcome is not None
+        result = outcome[0]
         async with self._unit_of_work() as uow:
             if result.succeeded:
                 snapshot = result.snapshot.model_dump(mode="json")
@@ -326,6 +369,8 @@ class RefreshTaskService:
                 if (
                     getattr(result.error_code, "value", None) == "rate_limited"
                     and result.retry_after is not None
+                    and completed - task.created_at
+                    < self._policy.max_rate_limit_deferral
                 ):
                     deferred = await uow.tasks.defer_rate_limited(
                         task.id,
@@ -359,7 +404,11 @@ class RefreshTaskService:
         return True
 
     async def _maintain_lease(
-        self, task: RefreshTaskRecord, stop: asyncio.Event
+        self,
+        task: RefreshTaskRecord,
+        stop: asyncio.Event,
+        lease_lost: asyncio.Event,
+        lookup_task: asyncio.Task[object],
     ) -> None:
         """Periodically extend the claimed task lease while lookup is in flight."""
         interval = self._policy.heartbeat_interval.total_seconds()
@@ -369,16 +418,26 @@ class RefreshTaskService:
                 return
             except TimeoutError:
                 now = self._clock()
-                async with self._unit_of_work() as uow:
-                    renewed = await uow.tasks.heartbeat(
+                try:
+                    async with self._unit_of_work() as uow:
+                        renewed = await uow.tasks.heartbeat(
+                            task.id,
+                            task.lease_token,
+                            now + self._policy.lease_duration,
+                            now,
+                        )
+                        if not renewed:
+                            lease_lost.set()
+                            if not lookup_task.done():
+                                lookup_task.cancel()
+                            return
+                        await uow.commit()
+                except Exception:
+                    logger.warning(
+                        "Transient lease heartbeat error for task %s",
                         task.id,
-                        task.lease_token,
-                        now + self._policy.lease_duration,
-                        now,
+                        exc_info=True,
                     )
-                    if not renewed:
-                        return
-                    await uow.commit()
 
     @staticmethod
     def _is_retryable(error_code: object) -> bool:

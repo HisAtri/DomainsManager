@@ -337,3 +337,21 @@ async def test_empty_timeout_error_is_still_retryable():
     )
     outcome = (await DomainLookup(service=service).lookup(["example.com"]))[0]
     assert outcome.error_code == LookupErrorCode.TEMPORARY_FAILURE
+
+
+@pytest.mark.asyncio
+async def test_endpoint_gate_times_out_when_endpoint_remains_busy() -> None:
+    store = Mock()
+    store.try_acquire_endpoint_gate = AsyncMock(return_value=None)
+    store.get_endpoint_gate_state = AsyncMock(return_value=None)
+    gate = EndpointRequestGate(
+        store,
+        busy_poll_seconds=0.01,
+        acquire_timeout=timedelta(milliseconds=30),
+        retry_base=timedelta(seconds=30),
+    )
+
+    with pytest.raises(UpstreamRateLimitError) as exc:
+        await gate.run("rdap", "https://rdap.example", AsyncMock())
+
+    assert exc.value.retry_after is not None

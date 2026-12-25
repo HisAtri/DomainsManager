@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import TypeVar
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
@@ -40,12 +41,14 @@ class EndpointRequestGate:
         retry_base: timedelta = timedelta(minutes=1),
         retry_max: timedelta = timedelta(hours=1),
         busy_poll_seconds: float = 0.25,
+        acquire_timeout: timedelta = timedelta(seconds=30),
     ) -> None:
         self._store = store
         self._lease_duration = lease_duration
         self.retry_base = retry_base
         self.retry_max = retry_max
         self._busy_poll_seconds = busy_poll_seconds
+        self._acquire_timeout = acquire_timeout
         self._owner = str(uuid4())
 
     async def run(
@@ -54,6 +57,7 @@ class EndpointRequestGate:
         endpoint: str,
         operation: Callable[[], Awaitable[T]],
     ) -> T:
+        deadline = monotonic() + self._acquire_timeout.total_seconds()
         while True:
             lease = await self._store.try_acquire_endpoint_gate(
                 protocol,
@@ -72,6 +76,13 @@ class EndpointRequestGate:
                         endpoint,
                         retry_after=state.blocked_until,
                     )
+            if monotonic() >= deadline:
+                # 端点持续拥堵时主动超时退让，避免无限忙等占满 Worker 槽位。
+                raise UpstreamRateLimitError(
+                    protocol,
+                    endpoint,
+                    retry_after=datetime.now(UTC) + self.retry_base,
+                )
             await asyncio.sleep(self._busy_poll_seconds)
 
         request = asyncio.create_task(operation())

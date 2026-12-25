@@ -583,3 +583,104 @@ async def test_worker_marks_recent_success_as_info_without_another_lookup(
         assert forced_task.check_id is not None
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_unexpected_lookup_error_records_failure_and_rate_limit_deferral_caps(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_lookup import LookupErrorCode, LookupOutcome
+
+    database = sqlite_database(tmp_path / "task-reliability.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 8, 25, tzinfo=UTC)
+    current_time = now
+    user_id, domain_a, domain_b = uuid4(), uuid4(), uuid4()
+    try:
+        async with factory() as uow:
+            await uow.users.add(
+                UserRecord(
+                    id=user_id,
+                    username="rel-user",
+                    username_normalized="rel-user",
+                    password_hash="hash",
+                    email=None,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    banned_at=None,
+                    password_changed_at=now,
+                    last_login_at=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            for domain_id, name in ((domain_a, "crash.com"), (domain_b, "limit.com")):
+                await uow.domains.add(
+                    ManagedDomainRecord(
+                        id=domain_id,
+                        user_id=user_id,
+                        name_ascii=name,
+                        name_unicode=name,
+                        registrable_domain=name,
+                        public_suffix="com",
+                        tld="com",
+                        monitor_enabled=True,
+                        renewal_mode=None,
+                        notes=None,
+                        expires_at=None,
+                        last_check_at=None,
+                        last_outcome=None,
+                        version=1,
+                        created_at=now,
+                        updated_at=now,
+                        deleted_at=None,
+                    )
+                )
+            await uow.commit()
+
+        class CrashingLookup:
+            async def lookup(self, names: list[str], **_kwargs):
+                if names[0] == "crash.com":
+                    raise RuntimeError("boom")
+                return [
+                    LookupOutcome(
+                        input_name="limit.com",
+                        domain_name="limit.com",
+                        succeeded=False,
+                        error_code=LookupErrorCode.RATE_LIMITED,
+                        error_message="429",
+                        retry_after=current_time + timedelta(minutes=5),
+                    )
+                ]
+
+        service = RefreshTaskService(
+            unit_of_work=factory,
+            lookup=CrashingLookup(),
+            clock=lambda: current_time,
+            policy=TaskExecutionPolicy(
+                max_attempts=1,
+                max_rate_limit_deferral=timedelta(hours=1),
+            ),
+        )
+        crash_task = await service.enqueue(
+            user_id, domain_a, force_refresh=True, idempotency_key="crash-1"
+        )
+        assert await service.run_once("worker-1")
+        finished_crash = await service.get(user_id, crash_task.id)
+        assert finished_crash.status == "failed"
+        assert finished_crash.error_code == "unexpected_response"
+
+        limit_task = await service.enqueue(
+            user_id, domain_b, force_refresh=True, idempotency_key="limit-1"
+        )
+        # 超过 max_rate_limit_deferral 后不再无限延后，应按失败收口。
+        current_time = now + timedelta(hours=2)
+        assert await service.run_once("worker-1")
+        finished_limit = await service.get(user_id, limit_task.id)
+        assert finished_limit.status == "failed"
+        assert finished_limit.error_code == "rate_limited"
+    finally:
+        await engine.dispose()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -7,6 +9,8 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from domainsmanager_application.auth import UnitOfWorkFactory
+
+logger = logging.getLogger(__name__)
 from domainsmanager_application.domains import DomainNotFoundError
 
 
@@ -62,8 +66,12 @@ class NotificationRuleRecord:
 
 
 class NotificationRuleRepository(Protocol):
-    async def list(self, user_id: UUID, domain_id: UUID | None) -> list[NotificationRuleRecord]: ...
-    async def get(self, user_id: UUID, rule_id: UUID) -> NotificationRuleRecord | None: ...
+    async def list(
+        self, user_id: UUID, domain_id: UUID | None
+    ) -> list[NotificationRuleRecord]: ...
+    async def get(
+        self, user_id: UUID, rule_id: UUID
+    ) -> NotificationRuleRecord | None: ...
     async def add(self, record: NotificationRuleRecord) -> None: ...
     async def update(self, record: NotificationRuleRecord) -> None: ...
 
@@ -101,25 +109,53 @@ class NotificationOutboxRepository(Protocol):
         self, user_id: UUID, limit: int
     ) -> list[NotificationDeliveryRecord]: ...
 
+    async def heartbeat_outbox(
+        self, message_id: UUID, token: UUID, lease_until: datetime, at: datetime
+    ) -> bool: ...
+
     async def suppress_outbox(
         self, message_id: UUID, token: UUID, at: datetime, reason: str
     ) -> bool: ...
 
 
 class NotificationOutboxService:
-    def __init__(self, *, unit_of_work: UnitOfWorkFactory, deliver: Callable[[OutboxMessage], Awaitable[NotificationDeliveryResult]], clock: Callable[[], datetime] | None = None, lease_duration: timedelta = timedelta(minutes=2), max_attempts: int = 5, retry_base_delay: timedelta = timedelta(minutes=1), retry_max_delay: timedelta = timedelta(hours=1)) -> None:
-        self._unit_of_work, self._deliver, self._clock = unit_of_work, deliver, clock or (lambda: datetime.now(UTC))
+    def __init__(
+        self,
+        *,
+        unit_of_work: UnitOfWorkFactory,
+        deliver: Callable[[OutboxMessage], Awaitable[NotificationDeliveryResult]],
+        clock: Callable[[], datetime] | None = None,
+        lease_duration: timedelta = timedelta(minutes=2),
+        max_attempts: int = 5,
+        retry_base_delay: timedelta = timedelta(minutes=1),
+        retry_max_delay: timedelta = timedelta(hours=1),
+    ) -> None:
+        self._unit_of_work, self._deliver, self._clock = (
+            unit_of_work,
+            deliver,
+            clock or (lambda: datetime.now(UTC)),
+        )
         self._lease_duration, self._max_attempts = lease_duration, max_attempts
-        self._retry_base_delay, self._retry_max_delay = retry_base_delay, retry_max_delay
+        self._retry_base_delay, self._retry_max_delay = (
+            retry_base_delay,
+            retry_max_delay,
+        )
 
     async def run_once(self, worker_id: str) -> bool:
         now = self._clock()
         async with self._unit_of_work() as uow:
-            message = await uow.notifications.claim_outbox(worker_id, now, now + self._lease_duration)
+            message = await uow.notifications.claim_outbox(
+                worker_id, now, now + self._lease_duration
+            )
             if message is not None:
                 await uow.commit()
         if message is None:
             return False
+        stop_heartbeat = asyncio.Event()
+        heartbeat = asyncio.create_task(
+            self._maintain_lease(message, stop_heartbeat),
+            name=f"outbox-lease-{message.id}",
+        )
         try:
             result = await self._deliver(message)
         except NotificationDeliverySuppressed as error:
@@ -130,7 +166,11 @@ class NotificationOutboxService:
                 await uow.commit()
         except NotificationDeliveryFailure as error:
             async with self._unit_of_work() as uow:
-                retry_delay = error.retry_after or self._retry_delay(message.attempt_count)
+                retry_delay = (
+                    max(timedelta(0), error.retry_after)
+                    if error.retry_after is not None
+                    else self._retry_delay(message.attempt_count)
+                )
                 await uow.notifications.fail_outbox(
                     message.id,
                     message.lease_token,
@@ -146,21 +186,65 @@ class NotificationOutboxService:
         except Exception:  # noqa: BLE001 - enforce a fully sanitized fallback
             async with self._unit_of_work() as uow:
                 await uow.notifications.fail_outbox(
-                    message.id, message.lease_token, self._clock(),
-                    "Notification delivery failed", self._max_attempts,
-                    self._retry_delay(message.attempt_count), outcome="network_error",
-                    response_status_code=None, retryable=True,
+                    message.id,
+                    message.lease_token,
+                    self._clock(),
+                    "Notification delivery failed",
+                    self._max_attempts,
+                    self._retry_delay(message.attempt_count),
+                    outcome="network_error",
+                    response_status_code=None,
+                    retryable=True,
                 )
                 await uow.commit()
         else:
             async with self._unit_of_work() as uow:
                 await uow.notifications.complete_outbox(
-                    message.id, message.lease_token, self._clock(),
+                    message.id,
+                    message.lease_token,
+                    self._clock(),
                     outcome=result.outcome,
                     response_status_code=result.response_status_code,
                 )
                 await uow.commit()
+        finally:
+            stop_heartbeat.set()
+            try:
+                await heartbeat
+            except Exception:
+                logger.warning(
+                    "Outbox lease heartbeat failed for %s", message.id, exc_info=True
+                )
         return True
+
+    async def _maintain_lease(
+        self, message: OutboxMessage, stop: asyncio.Event
+    ) -> None:
+        """投递 SMTP/Webhook 期间定期续约租约，避免慢响应触发其他 Worker 重复投递。"""
+        interval = max(1.0, self._lease_duration.total_seconds() / 3)
+        while True:
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=interval)
+                return
+            except TimeoutError:
+                now = self._clock()
+                try:
+                    async with self._unit_of_work() as uow:
+                        renewed = await uow.notifications.heartbeat_outbox(
+                            message.id,
+                            message.lease_token,
+                            now + self._lease_duration,
+                            now,
+                        )
+                        if not renewed:
+                            return
+                        await uow.commit()
+                except Exception:
+                    logger.warning(
+                        "Transient outbox heartbeat error for %s",
+                        message.id,
+                        exc_info=True,
+                    )
 
     def _retry_delay(self, attempt_count: int) -> timedelta:
         return min(
@@ -173,17 +257,47 @@ class NotificationRuleService:
     def __init__(self, *, unit_of_work: UnitOfWorkFactory) -> None:
         self._unit_of_work = unit_of_work
 
-    async def list(self, user_id: UUID, domain_id: UUID | None = None) -> list[NotificationRuleRecord]:
+    async def list(
+        self, user_id: UUID, domain_id: UUID | None = None
+    ) -> list[NotificationRuleRecord]:
         async with self._unit_of_work() as uow:
-            if domain_id is not None and await uow.domains.get(user_id, domain_id) is None:
+            if (
+                domain_id is not None
+                and await uow.domains.get(user_id, domain_id) is None
+            ):
                 raise DomainNotFoundError("domain was not found")
             return await uow.notifications.list(user_id, domain_id)
 
-    async def create(self, user_id: UUID, *, domain_id: UUID | None, event_type: str, days_before: int | None, channel: str, webhook_name: str | None, channel_config: dict) -> NotificationRuleRecord:
+    async def create(
+        self,
+        user_id: UUID,
+        *,
+        domain_id: UUID | None,
+        event_type: str,
+        days_before: int | None,
+        channel: str,
+        webhook_name: str | None,
+        channel_config: dict,
+    ) -> NotificationRuleRecord:
         now = datetime.now(UTC)
-        record = NotificationRuleRecord(uuid4(), user_id, domain_id, event_type, days_before, channel, webhook_name, channel_config, True, now, now)
+        record = NotificationRuleRecord(
+            uuid4(),
+            user_id,
+            domain_id,
+            event_type,
+            days_before,
+            channel,
+            webhook_name,
+            channel_config,
+            True,
+            now,
+            now,
+        )
         async with self._unit_of_work() as uow:
-            if domain_id is not None and await uow.domains.get(user_id, domain_id) is None:
+            if (
+                domain_id is not None
+                and await uow.domains.get(user_id, domain_id) is None
+            ):
                 raise DomainNotFoundError("domain was not found")
             await uow.notifications.add(record)
             await uow.commit()
@@ -214,16 +328,44 @@ class NotificationRuleService:
             existing = await uow.notifications.get(user_id, rule_id)
             if existing is None:
                 raise NotificationRuleNotFoundError("notification rule was not found")
-            if domain_id is not None and await uow.domains.get(user_id, domain_id) is None:
+            if (
+                domain_id is not None
+                and await uow.domains.get(user_id, domain_id) is None
+            ):
                 raise DomainNotFoundError("domain was not found")
-            updated = NotificationRuleRecord(rule_id, user_id, domain_id, event_type, days_before, channel, webhook_name, channel_config, is_enabled, existing.created_at, now)
+            updated = NotificationRuleRecord(
+                rule_id,
+                user_id,
+                domain_id,
+                event_type,
+                days_before,
+                channel,
+                webhook_name,
+                channel_config,
+                is_enabled,
+                existing.created_at,
+                now,
+            )
             await uow.notifications.update(updated)
             await uow.commit()
         return updated
 
     async def delete(self, user_id: UUID, rule_id: UUID) -> None:
         existing = await self.get(user_id, rule_id)
-        deleted = NotificationRuleRecord(existing.id, existing.user_id, existing.domain_id, existing.event_type, existing.days_before, existing.channel, existing.webhook_name, existing.channel_config, False, existing.created_at, datetime.now(UTC), datetime.now(UTC))
+        deleted = NotificationRuleRecord(
+            existing.id,
+            existing.user_id,
+            existing.domain_id,
+            existing.event_type,
+            existing.days_before,
+            existing.channel,
+            existing.webhook_name,
+            existing.channel_config,
+            False,
+            existing.created_at,
+            datetime.now(UTC),
+            datetime.now(UTC),
+        )
         async with self._unit_of_work() as uow:
             await uow.notifications.update(deleted)
             await uow.commit()
