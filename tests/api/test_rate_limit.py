@@ -135,3 +135,63 @@ async def test_redis_backend_requires_its_url_at_startup(tmp_path: Path) -> None
     client = await make_client(tmp_path, rate_limit_backend="redis")
     with pytest.raises(RateLimitConfigurationError, match="REDIS_URL"), client:
         pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_unauthenticated_auth_and_anti_bot_endpoints_are_rate_limited(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(
+        tmp_path,
+        normal_rate_limit_attempts=2,
+        expensive_rate_limit_attempts=2,
+    )
+    with client:
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "admin", "password": "wrong"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "admin", "password": "wrong"},
+            ).status_code
+            == 401
+        )
+        limited_login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "admin", "password": "wrong"},
+        )
+        assert limited_login.status_code == 429
+        assert limited_login.headers["Retry-After"]
+        assert limited_login.headers["Cache-Control"] == "no-store"
+
+        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 404
+        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 404
+        limited_captcha = client.get("/api/v1/anti-bot/captcha?operation=login")
+        assert limited_captcha.status_code == 429
+        assert limited_captcha.headers["Retry-After"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_memory_store_preserves_long_window_during_short_window_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import domainsmanager_api.rate_limit as rate_limit_module
+
+    now = 1000.0
+    monkeypatch.setattr(rate_limit_module, "monotonic", lambda: now)
+    store = MemoryRateLimitStore()
+
+    assert (await store.consume("user-1", "expensive", "rev", 1, 3600))[0]
+    assert not (await store.consume("user-1", "expensive", "rev", 1, 3600))[0]
+
+    # 70 秒后短窗口触发清理，但 3600 秒的长窗口计数不能被提前清除。
+    now = 1070.0
+    assert (await store.consume("user-2", "normal", "rev", 5, 60))[0]
+    assert not (await store.consume("user-1", "expensive", "rev", 1, 3600))[0]

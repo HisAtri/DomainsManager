@@ -120,7 +120,10 @@ def solve_pow(client: TestClient, operation: str) -> str:
 async def test_pow_endpoint_requires_image_captcha_mode(tmp_path: Path) -> None:
     client = await make_client(tmp_path)
     with client:
-        assert client.get("/api/v1/anti-bot/pow?operation=create_domain").status_code == 404
+        assert (
+            client.get("/api/v1/anti-bot/pow?operation=create_domain").status_code
+            == 404
+        )
         enable_pow(client)
         challenge = client.get("/api/v1/anti-bot/pow?operation=create_domain")
         assert challenge.status_code == 200
@@ -144,7 +147,11 @@ async def test_create_domain_accepts_matching_pow_payload(tmp_path: Path) -> Non
 
         garbage = client.post(
             "/api/v1/domains",
-            json={"name": "example.com", "monitor_enabled": False, "pow_payload": "not-a-payload"},
+            json={
+                "name": "example.com",
+                "monitor_enabled": False,
+                "pow_payload": "not-a-payload",
+            },
             headers=headers,
         )
         assert garbage.status_code == 422
@@ -179,7 +186,10 @@ async def test_refresh_domain_rejects_create_domain_payload(tmp_path: Path) -> N
 
         mismatched = client.post(
             f"/api/v1/domains/{domain_id}/refresh",
-            json={"force_refresh": False, "pow_payload": solve_pow(client, "create_domain")},
+            json={
+                "force_refresh": False,
+                "pow_payload": solve_pow(client, "create_domain"),
+            },
             headers={**headers, "Idempotency-Key": "refresh-mismatch-1"},
         )
         assert mismatched.status_code == 422
@@ -187,7 +197,10 @@ async def test_refresh_domain_rejects_create_domain_payload(tmp_path: Path) -> N
 
         refreshed = client.post(
             f"/api/v1/domains/{domain_id}/refresh",
-            json={"force_refresh": False, "pow_payload": solve_pow(client, "refresh_domain")},
+            json={
+                "force_refresh": False,
+                "pow_payload": solve_pow(client, "refresh_domain"),
+            },
             headers={**headers, "Idempotency-Key": "refresh-ok-1"},
         )
         assert refreshed.status_code == 202
@@ -295,3 +308,73 @@ async def test_turnstile_tokens_protect_all_four_operations(
             headers={**headers, "Idempotency-Key": "turnstile-refresh-1"},
         )
         assert refreshed.status_code == 202
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_captcha_and_pow_tokens_cannot_be_replayed(tmp_path: Path) -> None:
+    import base64
+    import hashlib
+    import json
+
+    from cryptography.fernet import Fernet
+
+    client = await make_client(tmp_path)
+    with client:
+        headers = user_headers(client, "replay-owner")
+        enable_pow(client)
+
+        challenge = client.get("/api/v1/anti-bot/captcha?operation=login")
+        assert challenge.status_code == 200
+        token = challenge.json()["token"]
+        fernet = Fernet(
+            base64.urlsafe_b64encode(hashlib.sha256(SECRET.encode()).digest())
+        )
+        answer = json.loads(fernet.decrypt(token.encode()).decode())["a"]
+
+        first_login = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "replay-owner",
+                "password": "123456",
+                "captcha_token": token,
+                "captcha_answer": answer,
+            },
+        )
+        assert first_login.status_code == 200
+
+        replayed_login = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "replay-owner",
+                "password": "123456",
+                "captcha_token": token,
+                "captcha_answer": answer,
+            },
+        )
+        assert replayed_login.status_code == 422
+        assert replayed_login.json()["code"] == "anti_bot_verification_failed"
+
+        pow_payload = solve_pow(client, "create_domain")
+        first_create = client.post(
+            "/api/v1/domains",
+            json={
+                "name": "replay-one.com",
+                "monitor_enabled": False,
+                "pow_payload": pow_payload,
+            },
+            headers=headers,
+        )
+        assert first_create.status_code == 201
+
+        replayed_create = client.post(
+            "/api/v1/domains",
+            json={
+                "name": "replay-two.com",
+                "monitor_enabled": False,
+                "pow_payload": pow_payload,
+            },
+            headers=headers,
+        )
+        assert replayed_create.status_code == 422
+        assert replayed_create.json()["code"] == "anti_bot_verification_failed"

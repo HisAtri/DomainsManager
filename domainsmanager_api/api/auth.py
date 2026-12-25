@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
@@ -157,6 +158,23 @@ def raise_auth_error(error: Exception) -> None:
     ) from error
 
 
+async def _enforce_ip_rate_limit(
+    request: Request, scope: str, policy: str = "expensive"
+) -> None:
+    """对未登录认证入口按客户端直连 IP 限流，防止撞库、恶意批量注册与令牌枚举。"""
+    host = request.client.host if request.client else "unknown"
+    subject = f"{scope}:{hashlib.sha256(host.encode('utf-8')).hexdigest()[:32]}"
+    allowed, retry_after = await request.app.state.resources.rate_limiter.consume(
+        subject, policy
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": "rate_limited", "message": "Too many requests"},
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
+
 @router.post(
     "/register",
     response_model=AuthResultResponse,
@@ -171,6 +189,7 @@ async def register(
     context: AuthContextDependency,
     anti_bot_session: Annotated[AsyncSession, Depends(get_session)],
 ) -> AuthResultResponse:
+    await _enforce_ip_rate_limit(request, "auth:register", "expensive")
     await verify_anti_bot(
         request,
         anti_bot_session,
@@ -250,6 +269,7 @@ async def login(
     turnstile_token: str | None = Form(default=None),
 ) -> AuthResultResponse:
     del scope
+    await _enforce_ip_rate_limit(request, "auth:login", "expensive")
     await verify_anti_bot(
         request,
         session,
@@ -295,6 +315,7 @@ async def refresh_token(
     auth: AuthServiceDependency,
     context: AuthContextDependency,
 ) -> TokenPairResponse:
+    await _enforce_ip_rate_limit(request, "auth:refresh", "normal")
     token = request.cookies.get(request.app.state.settings.refresh_cookie_name)
     if token is None:
         raise_auth_error(InvalidTokenError("refresh token is required"))
@@ -379,8 +400,10 @@ async def update_me(
 )
 async def confirm_email(
     body: EmailVerificationConfirmRequest,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> EmailVerificationResponse:
+    await _enforce_ip_rate_limit(request, "auth:email_confirm", "expensive")
     user = await confirm_email_verification(session, body.token)
     return EmailVerificationResponse(status="verified", email=user.email)
 

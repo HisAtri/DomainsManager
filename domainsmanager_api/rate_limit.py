@@ -18,6 +18,10 @@ class RateLimitStore(Protocol):
         self, subject: str, policy: str, revision: str, quota: int, window_seconds: int
     ) -> tuple[bool, int]: ...
 
+    async def consume_once(
+        self, namespace: str, token_key: str, ttl_seconds: int
+    ) -> bool: ...
+
     async def start(self) -> None: ...
 
     async def close(self) -> None: ...
@@ -32,7 +36,9 @@ class RateLimitPolicy:
 
 class MemoryRateLimitStore:
     def __init__(self) -> None:
-        self._windows: dict[tuple[str, str, str], tuple[float, int]] = {}
+        # 每个键各自记录窗口长度，避免短窗口策略清理时误把长窗口计数提前淘汰。
+        self._windows: dict[tuple[str, str, str], tuple[float, int, int]] = {}
+        self._consumed_tokens: dict[tuple[str, str], float] = {}
         self._last_cleanup = monotonic()
         self._lock = Lock()
 
@@ -48,21 +54,49 @@ class MemoryRateLimitStore:
         now = monotonic()
         key = (subject, policy, revision)
         with self._lock:
-            if now - self._last_cleanup >= window_seconds:
+            if now - self._last_cleanup >= 60.0:
                 self._windows = {
                     item_key: item
                     for item_key, item in self._windows.items()
-                    if now - item[0] < window_seconds
+                    if now - item[0] < item[2]
+                }
+                self._consumed_tokens = {
+                    token_key: expires_at
+                    for token_key, expires_at in self._consumed_tokens.items()
+                    if expires_at > now
                 }
                 self._last_cleanup = now
-            started_at, count = self._windows.get(key, (now, 0))
-            if now - started_at >= window_seconds:
-                started_at, count = now, 0
+            started_at, count, stored_window = self._windows.get(
+                key, (now, 0, window_seconds)
+            )
+            if now - started_at >= stored_window:
+                started_at, count, stored_window = now, 0, window_seconds
             limited = count >= quota
             if not limited:
-                self._windows[key] = (started_at, count + 1)
-            retry_after = max(1, int(window_seconds - (now - started_at)))
+                self._windows[key] = (started_at, count + 1, window_seconds)
+            retry_after = max(1, int(stored_window - (now - started_at)))
         return not limited, retry_after
+
+    async def consume_once(
+        self, namespace: str, token_key: str, ttl_seconds: int
+    ) -> bool:
+        """原子记录单次挑战凭证；在 TTL 内重复提交返回 False 以阻止重放。"""
+        now = monotonic()
+        key = (namespace, token_key)
+        ttl = max(1, ttl_seconds)
+        with self._lock:
+            expires_at = self._consumed_tokens.get(key)
+            if expires_at is not None and expires_at > now:
+                return False
+            self._consumed_tokens[key] = now + ttl
+            if now - self._last_cleanup >= 60.0:
+                self._consumed_tokens = {
+                    item_key: item_exp
+                    for item_key, item_exp in self._consumed_tokens.items()
+                    if item_exp > now
+                }
+                self._last_cleanup = now
+        return True
 
 
 class RedisRateLimitStore:
@@ -107,6 +141,17 @@ return {count, redis.call('TTL', KEYS[1])}
             raise RuntimeError("Redis rate limiter became unavailable") from error
         return int(count) <= quota, max(1, int(ttl))
 
+    async def consume_once(
+        self, namespace: str, token_key: str, ttl_seconds: int
+    ) -> bool:
+        """基于 Redis SET NX EX 实现多进程共享的单次挑战防重放。"""
+        key = f"{self._key_prefix}:once:{namespace}:{token_key}"
+        try:
+            created = await self._client.set(key, "1", ex=max(1, ttl_seconds), nx=True)
+        except Exception as error:
+            raise RuntimeError("Redis rate limiter became unavailable") from error
+        return bool(created)
+
 
 class RateLimiter:
     def __init__(self, store: RateLimitStore, settings: Settings) -> None:
@@ -147,6 +192,11 @@ class RateLimiter:
             policy.quota,
             policy.window_seconds,
         )
+
+    async def consume_once(
+        self, namespace: str, token_key: str, ttl_seconds: int
+    ) -> bool:
+        return await self._store.consume_once(namespace, token_key, ttl_seconds)
 
 
 def create_rate_limiter(settings: Settings) -> RateLimiter:
