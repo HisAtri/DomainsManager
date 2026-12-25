@@ -459,7 +459,7 @@ GLOBAL_SETTINGS = (
         "smtp_password",
         "通知设置",
         "SMTP密码",
-        "邮箱的 SMTP 授权码或密码，保存后不会回显。",
+        "邮箱的 SMTP 授权码或密码，仅管理员全局设置页面可见。",
     ),
     site_setting(
         "site_name",
