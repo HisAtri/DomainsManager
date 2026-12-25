@@ -22,21 +22,43 @@ TOKEN_TTL = timedelta(minutes=30)
 RESEND_COOLDOWN = timedelta(seconds=60)
 
 
-async def setting_values(session: AsyncSession, settings: Settings) -> dict[str, object]:
+async def setting_values(
+    session: AsyncSession, settings: Settings
+) -> dict[str, object]:
     keys = ("email_verification_enabled", "email_domain_allowlist", "site_url")
     rows = {
         row.key: row.value
-        for row in (await session.execute(select(GlobalSetting).where(GlobalSetting.key.in_(keys)))).scalars()
+        for row in (
+            await session.execute(
+                select(GlobalSetting).where(GlobalSetting.key.in_(keys))
+            )
+        ).scalars()
     }
-    return {
-        key: rows.get(key, GLOBAL_SETTING_BY_KEY[key].default(settings)) for key in keys
-    }
+    result: dict[str, object] = {}
+    for key in keys:
+        definition = GLOBAL_SETTING_BY_KEY[key]
+        if key not in rows:
+            result[key] = definition.default(settings)
+        elif definition.kind == "boolean":
+            # 数据库中布尔配置以字符串 "true"/"false" 存储，必须显式转换避免 bool("false") == True。
+            result[key] = rows[key].strip().lower() == "true"
+        else:
+            result[key] = rows[key]
+    return result
 
 
 def validate_site_url(value: str) -> str:
     parsed = urlparse(value.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password or parsed.fragment:
-        raise ValueError("site URL must be an absolute HTTP(S) URL without credentials or fragment")
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "site URL must be an absolute HTTP(S) URL without credentials or fragment"
+        )
     return value.strip().rstrip("/")
 
 
@@ -46,7 +68,13 @@ def validate_allowlist(email: str, raw: str) -> None:
         return
     domain = "@" + email.rsplit("@", 1)[-1].lower()
     if domain not in entries:
-        raise HTTPException(status_code=422, detail={"code": "email_domain_not_allowed", "message": "email domain is not allowed"})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "email_domain_not_allowed",
+                "message": "email domain is not allowed",
+            },
+        )
 
 
 async def begin(
@@ -54,12 +82,21 @@ async def begin(
 ) -> str:
     now = datetime.now(UTC)
     token = secrets.token_urlsafe(32)
-    session.add(EmailVerificationChallenge(
-        id=uuid4(), user_id=user_id, email=email,
-        token_hash=hashlib.sha256(token.encode()).hexdigest(),
-        created_at=now, expires_at=now + TOKEN_TTL,
-    ))
-    await session.execute(update(AppUser).where(AppUser.id == user_id).values(pending_email=email, email_verified_at=None, updated_at=now))
+    session.add(
+        EmailVerificationChallenge(
+            id=uuid4(),
+            user_id=user_id,
+            email=email,
+            token_hash=hashlib.sha256(token.encode()).hexdigest(),
+            created_at=now,
+            expires_at=now + TOKEN_TTL,
+        )
+    )
+    await session.execute(
+        update(AppUser)
+        .where(AppUser.id == user_id)
+        .values(pending_email=email, email_verified_at=None, updated_at=now)
+    )
     await session.commit()
     return f"{site_url}/email/verify#token={token}"
 
@@ -81,14 +118,25 @@ async def resend_available(session: AsyncSession, user_id: UUID) -> bool:
 
 async def confirm(session: AsyncSession, token: str) -> AppUser:
     now = datetime.now(UTC)
-    row = (await session.execute(
-        select(EmailVerificationChallenge).where(
-            EmailVerificationChallenge.token_hash == hashlib.sha256(token.encode()).hexdigest(),
-            EmailVerificationChallenge.expires_at >= now,
-        ).with_for_update()
-    )).scalar_one_or_none()
+    row = (
+        await session.execute(
+            select(EmailVerificationChallenge)
+            .where(
+                EmailVerificationChallenge.token_hash
+                == hashlib.sha256(token.encode()).hexdigest(),
+                EmailVerificationChallenge.expires_at >= now,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
     if row is None:
-        raise HTTPException(status_code=422, detail={"code": "invalid_email_verification_token", "message": "verification link is invalid or expired"})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_email_verification_token",
+                "message": "verification link is invalid or expired",
+            },
+        )
     if row.consumed_at is not None:
         replacement_id = await session.scalar(
             select(EmailVerificationChallenge.id).where(
@@ -99,15 +147,32 @@ async def confirm(session: AsyncSession, token: str) -> AppUser:
             )
         )
         if replacement_id is None:
-            raise HTTPException(status_code=422, detail={"code": "invalid_email_verification_token", "message": "verification link is invalid or expired"})
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "invalid_email_verification_token",
+                    "message": "verification link is invalid or expired",
+                },
+            )
     user = await session.get(AppUser, row.user_id, with_for_update=True)
     # Older releases marked every previous challenge as consumed whenever a
     # replacement message was requested.  The matching replacement timestamp
     # above distinguishes that legacy invalidation from a successful use.  It
     # is safe to recover only while the exact same address remains pending.
     if user is None or user.pending_email != row.email:
-        raise HTTPException(status_code=422, detail={"code": "invalid_email_verification_token", "message": "verification link is no longer valid"})
-    user.email, user.pending_email, user.email_verified_at, user.updated_at = row.email, None, now, now
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_email_verification_token",
+                "message": "verification link is no longer valid",
+            },
+        )
+    user.email, user.pending_email, user.email_verified_at, user.updated_at = (
+        row.email,
+        None,
+        now,
+        now,
+    )
     row.consumed_at = now
     await session.commit()
     return user

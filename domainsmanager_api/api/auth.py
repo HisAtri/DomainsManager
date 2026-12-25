@@ -198,21 +198,12 @@ async def register(
         captcha_answer=body.captcha_answer,
         turnstile_token=body.turnstile_token,
     )
-    try:
-        # Email is persisted as pending until the message link is confirmed.
-        # This is deliberately performed after account/session creation.
-        result = await auth.register(
-            body.username,
-            body.password,
-            str(body.email) if body.email is not None else None,
-            context,
-        )
-    except AUTH_ERRORS as error:
-        raise_auth_error(error)
-    session_factory = request.app.state.resources.sessions
-    async with session_factory() as session:
-        config = await setting_values(session, request.app.state.settings)
-        if bool(config["email_verification_enabled"]) and body.email is None:
+    config = await setting_values(anti_bot_session, request.app.state.settings)
+    verification_enabled = bool(config["email_verification_enabled"])
+    site_url: str | None = None
+    if verification_enabled:
+        # 开启邮箱验证时必须在建号之前完成必填、白名单与站点地址校验，防止绕过验证提前落库建号。
+        if body.email is None:
             raise HTTPException(
                 status_code=422,
                 detail={
@@ -220,20 +211,48 @@ async def register(
                     "message": "email is required when verification is enabled",
                 },
             )
-        if bool(config["email_verification_enabled"]) and body.email is not None:
-            validate_allowlist(str(body.email), str(config["email_domain_allowlist"]))
+        validate_allowlist(str(body.email), str(config["email_domain_allowlist"]))
+        try:
+            site_url = validate_site_url(str(config["site_url"]))
+        except ValueError as error:
+            # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "email_verification_configuration_error",
+                    "message": "email verification is currently unavailable",
+                },
+            ) from error
+    try:
+        # 开启邮箱验证时，账号创建阶段暂不写入正式 email，交由 begin_email_verification 写入 pending_email，
+        # 直至用户确认验证链接后才晋升为已验证邮箱。
+        initial_email = (
+            None
+            if verification_enabled
+            else (str(body.email) if body.email is not None else None)
+        )
+        result = await auth.register(
+            body.username,
+            body.password,
+            initial_email,
+            context,
+        )
+    except AUTH_ERRORS as error:
+        raise_auth_error(error)
+    if verification_enabled and body.email is not None and site_url is not None:
+        session_factory = request.app.state.resources.sessions
+        async with session_factory() as session:
             try:
                 link = await begin_email_verification(
                     session,
                     user_id=result.user.id,
                     email=str(body.email),
-                    site_url=validate_site_url(str(config["site_url"])),
+                    site_url=site_url,
                 )
                 await send_verification_email(
                     str(body.email), link, request.app.state.settings, session_factory
                 )
             except ValueError as error:
-                # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
                 raise HTTPException(
                     status_code=422,
                     detail={
