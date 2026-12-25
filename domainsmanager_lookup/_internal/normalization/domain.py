@@ -32,9 +32,7 @@ class DomainNormalizer:
 
         extracted = self._extractor(ascii_name)
         if not extracted.domain or not extracted.suffix:
-            raise DomainNormalizationError(
-                f"无法识别域名的 Public Suffix：{name!r}"
-            )
+            raise DomainNormalizationError(f"无法识别域名的 Public Suffix：{name!r}")
 
         registrable_domain = extracted.top_domain_under_public_suffix
         return NormalizedDomain(

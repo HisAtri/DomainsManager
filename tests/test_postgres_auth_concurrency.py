@@ -1,11 +1,9 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select
 
-from domainsmanager_application.auth import UserRecord
 from domainsmanager_application.security import (
     AccessTokenService,
     PasswordService,
@@ -27,7 +25,7 @@ from domainsmanager_persistence.db import (
 from domainsmanager_persistence.models import AuthRefreshToken, SystemState
 from tests.postgres import clean_project_schema, postgres_database
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 CONTEXT = AuthContext(request_id="postgres-concurrency", user_agent="pytest")
 
 

@@ -1,6 +1,6 @@
+from collections.abc import Mapping
 from threading import RLock
 from types import MappingProxyType
-from typing import Mapping
 
 import idna
 
@@ -39,9 +39,7 @@ class WhoisProfileRegistry:
 
             if replace and profile.key in self._profiles:
                 old = self._profiles[profile.key]
-                old_suffixes = {
-                    self._normalize_suffix(value) for value in old.suffixes
-                }
+                old_suffixes = {self._normalize_suffix(value) for value in old.suffixes}
                 for suffix in old_suffixes:
                     if updated.get(suffix) is old:
                         updated.pop(suffix, None)

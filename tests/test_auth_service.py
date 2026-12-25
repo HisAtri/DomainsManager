@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,8 +12,8 @@ from domainsmanager_application.services import (
     AccountBannedError,
     AuthConfiguration,
     AuthContext,
-    AuthService,
     AuthenticationError,
+    AuthService,
     InvalidTokenError,
     PasswordReusedError,
     RefreshTokenReplayedError,
@@ -28,7 +28,7 @@ from domainsmanager_persistence.db import (
 )
 from tests.database import sqlite_database
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 CONTEXT = AuthContext(request_id="request-1234", user_agent="test-client")
 
 

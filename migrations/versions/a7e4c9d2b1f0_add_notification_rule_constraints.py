@@ -23,7 +23,9 @@ def upgrade() -> None:
         batch.create_check_constraint(
             "notification_rule_valid_channel", "channel IN ('email', 'webhook')"
         )
-        batch.create_index("ix_notification_rule_user_domain", ["user_id", "managed_domain_id"])
+        batch.create_index(
+            "ix_notification_rule_user_domain", ["user_id", "managed_domain_id"]
+        )
 
 
 def downgrade() -> None:

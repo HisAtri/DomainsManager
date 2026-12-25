@@ -9,5 +9,4 @@ class ResponseParser(Protocol):
         self,
         response: RawLookupResponse,
         domain: NormalizedDomain,
-    ) -> DomainInfo:
-        ...
+    ) -> DomainInfo: ...

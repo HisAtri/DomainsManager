@@ -6,7 +6,11 @@ from domainsmanager_lookup._internal.models.domain import (
     RegistrarInfo,
 )
 from domainsmanager_lookup._internal.models.registry import RegistryEndpoint
-from domainsmanager_lookup._internal.models.response import LookupProtocol, LookupResult, RawLookupResponse
+from domainsmanager_lookup._internal.models.response import (
+    LookupProtocol,
+    LookupResult,
+    RawLookupResponse,
+)
 
 __all__ = [
     "DNSSECInfo",

@@ -14,6 +14,7 @@ class IanaClient:
     """从 IANA WHOIS 和 RDAP Bootstrap 发现注册局端点。"""
 
     RDAP_BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
+
     def __init__(
         self,
         http_client: httpx.AsyncClient | None = None,
@@ -60,7 +61,9 @@ class IanaClient:
     async def _discover_whois(self, domain: NormalizedDomain) -> str | None:
         record = await self._whois_client.lookup_domain(domain.registrable_domain)
         if record.domain is not None and record.domain != domain.tld:
-            raise EndpointDiscoveryError("IANA WHOIS response does not match requested TLD")
+            raise EndpointDiscoveryError(
+                "IANA WHOIS response does not match requested TLD"
+            )
         if record.referral_server is not None:
             return record.referral_server
         if domain.tld in {"arpa", "int"} and record.whois_server == "whois.iana.org":
@@ -81,8 +84,7 @@ class IanaClient:
             for suffix in suffixes:
                 normalized = str(suffix).lower().rstrip(".")
                 if (
-                    ascii_name == normalized
-                    or ascii_name.endswith(f".{normalized}")
+                    ascii_name == normalized or ascii_name.endswith(f".{normalized}")
                 ) and len(normalized) > len(best_match):
                     best_match = normalized
                     best_urls = [str(url) for url in urls]

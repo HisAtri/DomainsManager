@@ -1,6 +1,6 @@
 import ast
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,13 +20,15 @@ from domainsmanager_lookup._internal.models.domain import (
     DNSSECInfo,
     DomainDates,
     DomainInfo,
-    NormalizedDomain,
 )
-from domainsmanager_lookup._internal.models.response import LookupResult, RawLookupResponse
+from domainsmanager_lookup._internal.models.response import (
+    LookupResult,
+    RawLookupResponse,
+)
 from domainsmanager_lookup._internal.normalization.domain import DomainNormalizer
 from domainsmanager_lookup._internal.services.domain_lookup import DomainLookupService
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def make_result(name: str) -> LookupResult:
@@ -89,7 +91,9 @@ def test_normalize_maps_internal_error() -> None:
 @pytest.mark.asyncio
 @pytest.mark.unit
 @pytest.mark.concurrency
-async def test_lookup_preserves_order_limits_concurrency_and_returns_partial_failures() -> None:
+async def test_lookup_preserves_order_limits_concurrency_and_returns_partial_failures() -> (
+    None
+):
     service = FakeService()
     lookup = DomainLookup(service=service)
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -23,7 +23,7 @@ from domainsmanager_persistence.db import (
 from domainsmanager_persistence.models import SecurityAuditEvent
 from tests.database import sqlite_database
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def make_user(username: str = "Test.User") -> UserRecord:
@@ -219,7 +219,6 @@ async def test_password_update_and_other_session_revocation(tmp_path: Path) -> N
     async with factory() as uow:
         loaded_user = await uow.users.get_by_id(user.id)
         loaded_current = await uow.sessions.get_session(current.id)
-        loaded_other = await uow.sessions.get_session(other.id)
         assert loaded_user is not None
         assert loaded_user.password_hash == "new-hash"
         assert loaded_user.password_changed_at == changed_at

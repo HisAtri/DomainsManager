@@ -49,7 +49,9 @@ def test_public_site_config_uses_defaults_and_etag(tmp_path: Path) -> None:
 @pytest.mark.api
 def test_admin_updates_site_settings_and_public_config(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
-        login = client.post("/api/v1/auth/login", data={"username": "admin", "password": "123456"})
+        login = client.post(
+            "/api/v1/auth/login", data={"username": "admin", "password": "123456"}
+        )
         headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
         current = client.get("/api/v1/admin/settings", headers=headers)
         versions = {item["key"]: item["version"] for item in current.json()}
@@ -58,13 +60,21 @@ def test_admin_updates_site_settings_and_public_config(tmp_path: Path) -> None:
             headers=headers,
             json={
                 "settings": [
-                    {"key": "site_name", "value": "我的域名", "version": versions["site_name"]},
+                    {
+                        "key": "site_name",
+                        "value": "我的域名",
+                        "version": versions["site_name"],
+                    },
                     {
                         "key": "footer_links",
                         "value": [{"label": "项目主页", "url": "https://example.com"}],
                         "version": versions["footer_links"],
                     },
-                    {"key": "custom_css", "value": ".brand { color: red; }", "version": versions["custom_css"]},
+                    {
+                        "key": "custom_css",
+                        "value": ".brand { color: red; }",
+                        "version": versions["custom_css"],
+                    },
                 ]
             },
         )
@@ -76,7 +86,9 @@ def test_admin_updates_site_settings_and_public_config(tmp_path: Path) -> None:
         public = client.get("/api/v1/site/config")
         assert public.json()["site_name"] == "我的域名"
         assert public.json()["registration_enabled"] is False
-        assert public.json()["footer_links"] == [{"label": "项目主页", "url": "https://example.com"}]
+        assert public.json()["footer_links"] == [
+            {"label": "项目主页", "url": "https://example.com"}
+        ]
         assert public.json()["custom_css"] == ".brand { color: red; }"
 
         versions = {item["key"]: item["version"] for item in updated.json()}
@@ -119,9 +131,21 @@ def test_admin_saves_turnstile_keys_as_plaintext(
             headers=headers,
             json={
                 "settings": [
-                    {"key": "anti_bot_mode", "value": "turnstile", "version": versions["anti_bot_mode"]},
-                    {"key": "turnstile_site_key", "value": "site-key", "version": versions["turnstile_site_key"]},
-                    {"key": "turnstile_secret_key", "value": "secret-key", "version": versions["turnstile_secret_key"]},
+                    {
+                        "key": "anti_bot_mode",
+                        "value": "turnstile",
+                        "version": versions["anti_bot_mode"],
+                    },
+                    {
+                        "key": "turnstile_site_key",
+                        "value": "site-key",
+                        "version": versions["turnstile_site_key"],
+                    },
+                    {
+                        "key": "turnstile_secret_key",
+                        "value": "secret-key",
+                        "version": versions["turnstile_secret_key"],
+                    },
                 ]
             },
         )
@@ -164,10 +188,14 @@ def test_admin_saves_turnstile_keys_as_plaintext(
 @pytest.mark.api
 def test_footer_links_reject_unsafe_urls(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
-        login = client.post("/api/v1/auth/login", data={"username": "admin", "password": "123456"})
+        login = client.post(
+            "/api/v1/auth/login", data={"username": "admin", "password": "123456"}
+        )
         headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
         settings = client.get("/api/v1/admin/settings", headers=headers).json()
-        version = next(item["version"] for item in settings if item["key"] == "footer_links")
+        version = next(
+            item["version"] for item in settings if item["key"] == "footer_links"
+        )
         response = client.put(
             "/api/v1/admin/settings/footer_links",
             headers={**headers, "If-Match": str(version)},

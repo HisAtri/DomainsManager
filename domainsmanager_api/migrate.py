@@ -14,7 +14,9 @@ async def run(settings: Settings, revision: str = "head") -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run DomainsManager database migrations")
+    parser = argparse.ArgumentParser(
+        description="Run DomainsManager database migrations"
+    )
     parser.add_argument("revision", nargs="?", default="head")
     args = parser.parse_args()
     asyncio.run(run(get_settings(), args.revision))

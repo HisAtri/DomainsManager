@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,7 +10,7 @@ from domainsmanager_persistence.db import create_engine, run_migrations
 from domainsmanager_persistence.models import AppUser, AuthRefreshToken, AuthSession
 from tests.database import sqlite_database
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 OLD_REVISION = "6f0aad6e5b27"
 
 
@@ -61,7 +61,7 @@ async def test_auth_migration_backfills_existing_user(tmp_path: Path) -> None:
     assert row.username_normalized == "existing.user"
     assert row.role == "user"
     assert row.totp_enabled is False
-    assert row.password_changed_at.replace(tzinfo=timezone.utc) == NOW
+    assert row.password_changed_at.replace(tzinfo=UTC) == NOW
 
 
 @pytest.mark.asyncio

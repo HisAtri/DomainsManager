@@ -28,5 +28,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     with op.batch_alter_table("domain_refresh_task") as batch:
-        batch.drop_constraint("ck_domain_refresh_task_max_attempts_positive", type_="check")
+        batch.drop_constraint(
+            "ck_domain_refresh_task_max_attempts_positive", type_="check"
+        )
         batch.drop_column("max_attempts")

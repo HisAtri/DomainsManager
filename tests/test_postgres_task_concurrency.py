@@ -24,18 +24,82 @@ from tests.postgres import clean_project_schema, postgres_database
 @pytest.mark.postgres
 @pytest.mark.integration
 @pytest.mark.concurrency
-async def test_concurrent_workers_claim_one_refresh_task_and_recover_expired_lease() -> None:
+async def test_concurrent_workers_claim_one_refresh_task_and_recover_expired_lease() -> (
+    None
+):
     config = postgres_database()
     await clean_project_schema(config)
     await run_migrations(config)
     engine = create_engine(config)
     factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
-    now, user_id, domain_id, task_id = datetime(2026, 8, 24, tzinfo=UTC), uuid4(), uuid4(), uuid4()
+    now, user_id, domain_id, task_id = (
+        datetime(2026, 8, 24, tzinfo=UTC),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
     try:
         async with factory() as uow:
-            await uow.users.add(UserRecord(user_id, "task-owner", "task-owner", "hash", None, "user", {}, True, None, now, None, now, now))
-            await uow.domains.add(ManagedDomainRecord(domain_id, user_id, "example.com", "example.com", "example.com", "com", "com", True, None, None, None, None, None, 1, now, now, None))
-            await uow.tasks.add(RefreshTaskRecord(task_id, user_id, domain_id, "example.com", "queued", False, 0, now, now, None, None, None, None, None, now), "claim-test", "0" * 64, now + timedelta(days=1))
+            await uow.users.add(
+                UserRecord(
+                    user_id,
+                    "task-owner",
+                    "task-owner",
+                    "hash",
+                    None,
+                    "user",
+                    {},
+                    True,
+                    None,
+                    now,
+                    None,
+                    now,
+                    now,
+                )
+            )
+            await uow.domains.add(
+                ManagedDomainRecord(
+                    domain_id,
+                    user_id,
+                    "example.com",
+                    "example.com",
+                    "example.com",
+                    "com",
+                    "com",
+                    True,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    1,
+                    now,
+                    now,
+                    None,
+                )
+            )
+            await uow.tasks.add(
+                RefreshTaskRecord(
+                    task_id,
+                    user_id,
+                    domain_id,
+                    "example.com",
+                    "queued",
+                    False,
+                    0,
+                    now,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now,
+                ),
+                "claim-test",
+                "0" * 64,
+                now + timedelta(days=1),
+            )
             await uow.commit()
 
         async def claim(worker_id: str):
@@ -51,7 +115,9 @@ async def test_concurrent_workers_claim_one_refresh_task_and_recover_expired_lea
 
         async with factory() as uow:
             replacement = await uow.tasks.claim(
-                "worker-recovery", now + timedelta(seconds=2), now + timedelta(minutes=1)
+                "worker-recovery",
+                now + timedelta(seconds=2),
+                now + timedelta(minutes=1),
             )
             await uow.commit()
         assert replacement is not None
@@ -75,8 +141,44 @@ async def test_concurrent_schedulers_enqueue_a_due_domain_once() -> None:
     now, user_id, domain_id = datetime(2026, 8, 24, tzinfo=UTC), uuid4(), uuid4()
     try:
         async with factory() as uow:
-            await uow.users.add(UserRecord(user_id, "scheduler-owner", "scheduler-owner", "hash", None, "user", {}, True, None, now, None, now, now))
-            await uow.domains.add(ManagedDomainRecord(domain_id, user_id, "example.com", "example.com", "example.com", "com", "com", True, None, None, None, None, None, 1, now, now, None))
+            await uow.users.add(
+                UserRecord(
+                    user_id,
+                    "scheduler-owner",
+                    "scheduler-owner",
+                    "hash",
+                    None,
+                    "user",
+                    {},
+                    True,
+                    None,
+                    now,
+                    None,
+                    now,
+                    now,
+                )
+            )
+            await uow.domains.add(
+                ManagedDomainRecord(
+                    domain_id,
+                    user_id,
+                    "example.com",
+                    "example.com",
+                    "example.com",
+                    "com",
+                    "com",
+                    True,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    1,
+                    now,
+                    now,
+                    None,
+                )
+            )
             await uow.commit()
         async with engine.begin() as connection:
             await connection.execute(

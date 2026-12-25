@@ -6,8 +6,7 @@ from domainsmanager_lookup._internal.models.response import RawLookupResponse
 
 
 class EndpointProvider(Protocol):
-    async def discover(self, domain: NormalizedDomain) -> RegistryEndpoint:
-        ...
+    async def discover(self, domain: NormalizedDomain) -> RegistryEndpoint: ...
 
 
 class RegistryLookupClient(Protocol):
@@ -15,5 +14,4 @@ class RegistryLookupClient(Protocol):
         self,
         domain: NormalizedDomain,
         endpoint: RegistryEndpoint,
-    ) -> RawLookupResponse:
-        ...
+    ) -> RawLookupResponse: ...

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from domainsmanager_lookup.memory_store import MemoryLookupStore
 from domainsmanager_lookup.store import StoredLookupRecord
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def record(*, offset: int = 0) -> StoredLookupRecord:
@@ -62,6 +62,9 @@ async def test_memory_store_lease_is_token_safe_and_exclusive() -> None:
     assert first is not None
     assert second is None
     await store.release_lease(first)
-    assert await store.try_acquire_lease(
-        "response:rdap:v1", "example.com", "worker-2", timedelta(seconds=30)
-    ) is not None
+    assert (
+        await store.try_acquire_lease(
+            "response:rdap:v1", "example.com", "worker-2", timedelta(seconds=30)
+        )
+        is not None
+    )

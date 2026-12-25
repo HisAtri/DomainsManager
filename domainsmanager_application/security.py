@@ -6,7 +6,7 @@ import re
 import secrets
 import warnings
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import jwt
@@ -39,7 +39,7 @@ class InvalidRefreshTokenError(ValueError):
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def normalize_username(username: str) -> tuple[str, str]:
@@ -77,7 +77,7 @@ class PasswordService:
     def verify(self, password: str, password_hash: str) -> bool:
         try:
             return self._passwords.verify(password, password_hash)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 损坏的密码哈希或验证异常统一返回 False
             return False
 
     def verify_dummy(self, password: str) -> None:
@@ -167,9 +167,9 @@ class AccessTokenService:
                         ],
                     },
                 )
-            issued_at = datetime.fromtimestamp(payload["iat"], timezone.utc)
-            not_before = datetime.fromtimestamp(payload["nbf"], timezone.utc)
-            expires_at = datetime.fromtimestamp(payload["exp"], timezone.utc)
+            issued_at = datetime.fromtimestamp(payload["iat"], UTC)
+            not_before = datetime.fromtimestamp(payload["nbf"], UTC)
+            expires_at = datetime.fromtimestamp(payload["exp"], UTC)
             if issued_at > effective_now + self._clock_skew:
                 raise InvalidAccessTokenError("access token was issued in the future")
             if not_before > effective_now + self._clock_skew:

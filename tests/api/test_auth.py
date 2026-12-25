@@ -301,9 +301,7 @@ async def test_invalid_settings_are_rejected_before_persistence(tmp_path: Path) 
             "/api/v1/auth/register",
             json={"username": "test-user", "password": "123456"},
         ).json()
-        headers = {
-            "Authorization": f"Bearer {registered['tokens']['access_token']}"
-        }
+        headers = {"Authorization": f"Bearer {registered['tokens']['access_token']}"}
 
         for payload in (
             {"timezone": None},

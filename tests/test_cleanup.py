@@ -83,7 +83,11 @@ async def test_cleanup_is_dry_run_until_apply(tmp_path) -> None:
         async with sessions() as session:
             assert await session.get(AuthSession, expired_session_id) is None
             assert await session.get(AuthSession, active_session_id) is not None
-            events = (await session.execute(select(SecurityAuditEvent.event_type))).scalars().all()
+            events = (
+                (await session.execute(select(SecurityAuditEvent.event_type)))
+                .scalars()
+                .all()
+            )
             assert events == ["new_event"]
     finally:
         await engine.dispose()

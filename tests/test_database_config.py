@@ -118,7 +118,9 @@ def test_verify_full_ssl_context_checks_hostname(tmp_path: Path) -> None:
         ssl_ca=ca_file,
     )
 
-    with pytest.raises(Exception):
+    import ssl
+
+    with pytest.raises(ssl.SSLError):
         config.build_connection()
 
 

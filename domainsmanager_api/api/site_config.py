@@ -19,7 +19,9 @@ from domainsmanager_persistence.models import GlobalSetting
 router = APIRouter(prefix="/site", tags=["Site configuration"])
 
 
-@router.get("/config", response_model=PublicSiteConfig, operation_id="getPublicSiteConfig")
+@router.get(
+    "/config", response_model=PublicSiteConfig, operation_id="getPublicSiteConfig"
+)
 async def get_public_site_config(
     request: Request,
     response: Response,
@@ -30,7 +32,9 @@ async def get_public_site_config(
         row.key: row
         for row in (
             await session.execute(
-                select(GlobalSetting).where(GlobalSetting.key.in_([item.key for item in SITE_SETTINGS]))
+                select(GlobalSetting).where(
+                    GlobalSetting.key.in_([item.key for item in SITE_SETTINGS])
+                )
             )
         ).scalars()
     }
@@ -59,7 +63,9 @@ async def get_public_site_config(
         revisions.append(f"{registration_row.key}:{registration_row.version}")
     smtp = GLOBAL_SETTING_BY_KEY["smtp_enabled"]
     smtp_row = (
-        await session.execute(select(GlobalSetting).where(GlobalSetting.key == smtp.key))
+        await session.execute(
+            select(GlobalSetting).where(GlobalSetting.key == smtp.key)
+        )
     ).scalar_one_or_none()
     if smtp_row is None:
         smtp_enabled = bool(smtp.default(settings))
@@ -79,7 +85,11 @@ async def get_public_site_config(
         revision=revision,
         registration_enabled=registration_enabled,
         smtp_enabled=smtp_enabled,
-        anti_bot_mode=anti_bot_row.value if anti_bot_row else str(anti_bot.default(settings)),
-        turnstile_site_key=site_key_row.value if site_key_row else str(site_key.default(settings)),
+        anti_bot_mode=anti_bot_row.value
+        if anti_bot_row
+        else str(anti_bot.default(settings)),
+        turnstile_site_key=site_key_row.value
+        if site_key_row
+        else str(site_key.default(settings)),
         **values,
     )

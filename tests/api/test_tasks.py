@@ -125,7 +125,11 @@ async def test_admin_can_override_successful_refresh_ttl(tmp_path: Path) -> None
         settings = client.get("/api/v1/admin/settings", headers=headers)
         assert settings.status_code == 200
         assert all(item["live"] is True for item in settings.json())
-        refresh_setting = next(item for item in settings.json() if item["key"] == "successful_refresh_ttl_seconds")
+        refresh_setting = next(
+            item
+            for item in settings.json()
+            if item["key"] == "successful_refresh_ttl_seconds"
+        )
         assert refresh_setting["version"] == 1
         conflict = client.put(
             "/api/v1/admin/settings/successful_refresh_ttl_seconds",
@@ -150,7 +154,9 @@ async def test_admin_can_override_successful_refresh_ttl(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_admin_stores_smtp_password_as_plaintext_and_returns_it(tmp_path: Path) -> None:
+async def test_admin_stores_smtp_password_as_plaintext_and_returns_it(
+    tmp_path: Path,
+) -> None:
     client = await make_client(tmp_path)
     with client:
         login = client.post(
@@ -176,7 +182,9 @@ async def test_admin_stores_smtp_password_as_plaintext_and_returns_it(tmp_path: 
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_admin_webhook_proxy_is_plaintext_visible_and_validated(tmp_path: Path) -> None:
+async def test_admin_webhook_proxy_is_plaintext_visible_and_validated(
+    tmp_path: Path,
+) -> None:
     client = await make_client(tmp_path)
     with client:
         login = client.post(
@@ -207,7 +215,9 @@ async def test_admin_webhook_proxy_is_plaintext_visible_and_validated(tmp_path: 
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_admin_settings_allow_business_values_but_reject_invalid_combinations(tmp_path: Path) -> None:
+async def test_admin_settings_allow_business_values_but_reject_invalid_combinations(
+    tmp_path: Path,
+) -> None:
     client = await make_client(tmp_path)
     with client:
         login = client.post(

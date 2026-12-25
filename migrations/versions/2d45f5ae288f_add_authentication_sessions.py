@@ -5,15 +5,16 @@ Revises: 6f0aad6e5b27
 Create Date: 2026-08-19 22:25:38.980001
 
 """
-from typing import Sequence, Union
 
-from alembic import op
+from collections.abc import Sequence
+
 import sqlalchemy as sa
+from alembic import op
 
 revision: str = "2d45f5ae288f"
-down_revision: Union[str, Sequence[str], None] = "6f0aad6e5b27"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = "6f0aad6e5b27"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -141,17 +142,13 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["parent_token_id"],
             ["auth_refresh_token.id"],
-            name=op.f(
-                "fk_auth_refresh_token_parent_token_id_auth_refresh_token"
-            ),
+            name=op.f("fk_auth_refresh_token_parent_token_id_auth_refresh_token"),
             ondelete="SET NULL",
         ),
         sa.ForeignKeyConstraint(
             ["replaced_by_token_id"],
             ["auth_refresh_token.id"],
-            name=op.f(
-                "fk_auth_refresh_token_replaced_by_token_id_auth_refresh_token"
-            ),
+            name=op.f("fk_auth_refresh_token_replaced_by_token_id_auth_refresh_token"),
             ondelete="SET NULL",
         ),
         sa.ForeignKeyConstraint(

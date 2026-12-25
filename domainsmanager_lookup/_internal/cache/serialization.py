@@ -3,7 +3,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 CODEC = "json+gzip"
@@ -25,7 +25,7 @@ def decode_payload(payload: bytes, codec: str) -> dict[str, Any]:
         raise ValueError(f"unsupported lookup payload codec: {codec}")
     decoded = json.loads(gzip.decompress(payload).decode("utf-8"))
     if not isinstance(decoded, dict):
-        raise ValueError("lookup payload root must be an object")
+        raise ValueError("lookup payload root must be an object")  # noqa: TRY004
     return decoded
 
 
@@ -34,13 +34,13 @@ def encode_datetime(value: datetime | None) -> str | None:
         return None
     if value.tzinfo is None:
         raise ValueError("lookup timestamps must be timezone-aware")
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def decode_datetime(value: str | None) -> datetime | None:
     if value is None:
         return None
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         raise ValueError("stored lookup timestamp must include timezone")
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)

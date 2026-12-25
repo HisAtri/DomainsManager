@@ -60,7 +60,9 @@ def get_notification_service(resources: ResourcesDependency) -> NotificationRule
     return resources.notifications
 
 
-NotificationServiceDependency = Annotated[NotificationRuleService, Depends(get_notification_service)]
+NotificationServiceDependency = Annotated[
+    NotificationRuleService, Depends(get_notification_service)
+]
 
 
 def get_auth_context(request: Request) -> AuthContext:

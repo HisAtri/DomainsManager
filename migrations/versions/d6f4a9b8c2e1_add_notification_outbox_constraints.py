@@ -27,5 +27,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     with op.batch_alter_table("notification_outbox") as batch:
-        batch.drop_constraint("notification_outbox_attempt_count_nonnegative", type_="check")
+        batch.drop_constraint(
+            "notification_outbox_attempt_count_nonnegative", type_="check"
+        )
         batch.drop_constraint("notification_outbox_valid_status", type_="check")

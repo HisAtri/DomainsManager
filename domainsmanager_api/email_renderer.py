@@ -13,7 +13,10 @@ _VERIFICATION_TEMPLATE = "verification.html"
 _EVENT_PRESENTATION = {
     "domain.expiration_warning": ("域名即将到期", "请及时处理域名续费，避免服务中断。"),
     "domain.status_changed": ("域名状态发生变化", "检测到域名监控信息发生变化。"),
-    "domain.query_failed": ("域名查询失败", "本次域名信息查询未能完成，系统将按策略重试。"),
+    "domain.query_failed": (
+        "域名查询失败",
+        "本次域名信息查询未能完成，系统将按策略重试。",
+    ),
 }
 
 
@@ -33,7 +36,9 @@ def load_email_template(name: str = _NOTIFICATION_TEMPLATE) -> Template:
     return Template(files(_TEMPLATE_PACKAGE).joinpath(name).read_text(encoding="utf-8"))
 
 
-def render_notification_email(payload: dict[str, Any], *, site_name: str) -> RenderedEmail:
+def render_notification_email(
+    payload: dict[str, Any], *, site_name: str
+) -> RenderedEmail:
     event_type = str(payload.get("type", "notification"))
     title, summary = _EVENT_PRESENTATION.get(
         event_type, ("域名监控通知", "您有一条新的域名监控通知。")
@@ -49,7 +54,14 @@ def render_notification_email(payload: dict[str, Any], *, site_name: str) -> Ren
         details=details,
         created_at=escape(created_at),
     )
-    text = "\n".join([title, summary, *(_text_rows({"事件类型": event_type, **fields})), f"生成时间：{created_at}"])
+    text = "\n".join(
+        [
+            title,
+            summary,
+            *(_text_rows({"事件类型": event_type, **fields})),
+            f"生成时间：{created_at}",
+        ]
+    )
     return RenderedEmail(subject=f"{site_name}：{title}", text=text, html=html)
 
 

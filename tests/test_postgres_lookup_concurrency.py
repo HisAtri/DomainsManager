@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -13,7 +13,7 @@ from domainsmanager_persistence.db import (
 from domainsmanager_persistence.lookup_store import SqlAlchemyLookupStore
 from tests.postgres import clean_project_schema, postgres_database
 
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def record(record_id: str, observed_offset: int, payload: bytes) -> StoredLookupRecord:
@@ -64,8 +64,18 @@ async def test_concurrent_first_lease_has_one_owner() -> None:
     store = SqlAlchemyLookupStore(create_session_factory(engine))
     try:
         leases = await asyncio.gather(
-            store.try_acquire_lease("response:rdap:v1", "example.com", "worker-1", timedelta(milliseconds=50)),
-            store.try_acquire_lease("response:rdap:v1", "example.com", "worker-2", timedelta(milliseconds=50)),
+            store.try_acquire_lease(
+                "response:rdap:v1",
+                "example.com",
+                "worker-1",
+                timedelta(milliseconds=50),
+            ),
+            store.try_acquire_lease(
+                "response:rdap:v1",
+                "example.com",
+                "worker-2",
+                timedelta(milliseconds=50),
+            ),
         )
         acquired = [lease for lease in leases if lease is not None]
         assert len(acquired) == 1
@@ -79,12 +89,15 @@ async def test_concurrent_first_lease_has_one_owner() -> None:
         )
         assert replacement is not None
         await store.release_lease(first)
-        assert await store.try_acquire_lease(
-            "response:rdap:v1",
-            "example.com",
-            "third-worker",
-            timedelta(seconds=30),
-        ) is None
+        assert (
+            await store.try_acquire_lease(
+                "response:rdap:v1",
+                "example.com",
+                "third-worker",
+                timedelta(seconds=30),
+            )
+            is None
+        )
         await store.release_lease(replacement)
     finally:
         await engine.dispose()

@@ -17,9 +17,13 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     with op.batch_alter_table("global_setting") as batch:
-        batch.alter_column("value", existing_type=sa.String(length=256), type_=sa.Text())
+        batch.alter_column(
+            "value", existing_type=sa.String(length=256), type_=sa.Text()
+        )
 
 
 def downgrade() -> None:
     with op.batch_alter_table("global_setting") as batch:
-        batch.alter_column("value", existing_type=sa.Text(), type_=sa.String(length=256))
+        batch.alter_column(
+            "value", existing_type=sa.Text(), type_=sa.String(length=256)
+        )

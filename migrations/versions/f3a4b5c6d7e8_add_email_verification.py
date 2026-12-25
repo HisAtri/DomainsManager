@@ -22,20 +22,39 @@ def upgrade() -> None:
     op.create_table(
         "email_verification_challenge",
         sa.Column("id", sa.Uuid(), primary_key=True),
-        sa.Column("user_id", sa.Uuid(), sa.ForeignKey("app_user.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "user_id",
+            sa.Uuid(),
+            sa.ForeignKey("app_user.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("email", sa.String(length=320), nullable=False),
         sa.Column("token_hash", sa.String(length=64), unique=True, nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("consumed_at", sa.DateTime(timezone=True)),
     )
-    op.create_index("ix_email_verification_challenge_user", "email_verification_challenge", ["user_id", "created_at"])
-    op.create_index("ix_email_verification_challenge_expires", "email_verification_challenge", ["expires_at"])
+    op.create_index(
+        "ix_email_verification_challenge_user",
+        "email_verification_challenge",
+        ["user_id", "created_at"],
+    )
+    op.create_index(
+        "ix_email_verification_challenge_expires",
+        "email_verification_challenge",
+        ["expires_at"],
+    )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_email_verification_challenge_expires", table_name="email_verification_challenge")
-    op.drop_index("ix_email_verification_challenge_user", table_name="email_verification_challenge")
+    op.drop_index(
+        "ix_email_verification_challenge_expires",
+        table_name="email_verification_challenge",
+    )
+    op.drop_index(
+        "ix_email_verification_challenge_user",
+        table_name="email_verification_challenge",
+    )
     op.drop_table("email_verification_challenge")
     with op.batch_alter_table("app_user") as batch:
         batch.drop_column("email_verified_at")

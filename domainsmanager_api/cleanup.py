@@ -90,7 +90,8 @@ async def run_cleanup(
     statements = cleanup_statements(before)
     models = cleanup_models()
     filters = {
-        "tasks": statements["tasks"] & DomainRefreshTask.status.in_(TERMINAL_TASK_STATUSES),
+        "tasks": statements["tasks"]
+        & DomainRefreshTask.status.in_(TERMINAL_TASK_STATUSES),
         "notifications": statements["notifications"]
         & NotificationOutbox.status.in_(TERMINAL_NOTIFICATION_STATUSES),
     }

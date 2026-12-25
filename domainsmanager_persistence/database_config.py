@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import os
 import ssl
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Mapping
 
-from pydantic import ConfigDict, Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -54,7 +54,7 @@ class DatabaseConfig(BaseSettings):
     command_timeout: float = Field(default=30.0, gt=0)
 
     @model_validator(mode="after")
-    def validate_database_fields(self) -> "DatabaseConfig":
+    def validate_database_fields(self) -> DatabaseConfig:
         if self.type is DatabaseType.POSTGRESQL:
             missing = [
                 field
@@ -71,11 +71,17 @@ class DatabaseConfig(BaseSettings):
                 )
             if self.path is not None:
                 raise ValueError("database path is only valid for SQLite")
-            if self.ssl_mode in {
-                DatabaseSSLMode.VERIFY_CA,
-                DatabaseSSLMode.VERIFY_FULL,
-            } and self.ssl_ca is None:
-                raise ValueError("database SSL CA is required for certificate verification")
+            if (
+                self.ssl_mode
+                in {
+                    DatabaseSSLMode.VERIFY_CA,
+                    DatabaseSSLMode.VERIFY_FULL,
+                }
+                and self.ssl_ca is None
+            ):
+                raise ValueError(
+                    "database SSL CA is required for certificate verification"
+                )
         else:
             if self.path is None or not self.path.strip():
                 raise ValueError("SQLite configuration requires a database path")
@@ -148,7 +154,7 @@ class DatabaseConfig(BaseSettings):
         cls,
         prefix: str = "DOMAINSMANAGER_DATABASE_",
         environment: Mapping[str, str] | None = None,
-    ) -> "DatabaseConfig":
+    ) -> DatabaseConfig:
         values = environment if environment is not None else os.environ
         fields: dict[str, object] = {}
         for field_name in cls.model_fields:

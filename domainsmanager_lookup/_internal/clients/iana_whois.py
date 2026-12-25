@@ -20,7 +20,9 @@ class StreamWriter(Protocol):
     async def wait_closed(self) -> None: ...
 
 
-OpenConnection = Callable[[str, int], Awaitable[tuple[asyncio.StreamReader, StreamWriter]]]
+OpenConnection = Callable[
+    [str, int], Awaitable[tuple[asyncio.StreamReader, StreamWriter]]
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,14 +102,18 @@ class IanaWhoisClient:
         whois = IanaWhoisClient._single(fields["whois"], "whois")
         return IanaWhoisRecord(
             domain=IanaWhoisClient._normalize_domain(domain) if domain else None,
-            referral_server=IanaWhoisClient._normalize_host(referral) if referral else None,
+            referral_server=IanaWhoisClient._normalize_host(referral)
+            if referral
+            else None,
             whois_server=IanaWhoisClient._normalize_host(whois) if whois else None,
         )
 
     @staticmethod
     def _query_bytes(domain: str) -> bytes:
         candidate = domain.strip().lower().rstrip(".")
-        if not candidate or any(character.isspace() or ord(character) < 32 for character in candidate):
+        if not candidate or any(
+            character.isspace() or ord(character) < 32 for character in candidate
+        ):
             raise EndpointDiscoveryError("invalid IANA WHOIS query")
         try:
             return idna.encode(candidate, uts46=True) + b"\r\n"
@@ -117,7 +123,9 @@ class IanaWhoisClient:
     @staticmethod
     def _single(values: set[str], field: str) -> str | None:
         if len(values) > 1:
-            raise EndpointDiscoveryError(f"IANA WHOIS response has conflicting {field} fields")
+            raise EndpointDiscoveryError(
+                f"IANA WHOIS response has conflicting {field} fields"
+            )
         return next(iter(values), None)
 
     @staticmethod
@@ -126,12 +134,16 @@ class IanaWhoisClient:
         try:
             return idna.encode(candidate, uts46=True).decode("ascii")
         except idna.IDNAError as exc:
-            raise EndpointDiscoveryError("IANA WHOIS response has invalid domain") from exc
+            raise EndpointDiscoveryError(
+                "IANA WHOIS response has invalid domain"
+            ) from exc
 
     @staticmethod
     def _normalize_host(value: str) -> str:
         candidate = value.strip().lower().rstrip(".")
-        if not candidate or any(character.isspace() or ord(character) < 33 for character in candidate):
+        if not candidate or any(
+            character.isspace() or ord(character) < 33 for character in candidate
+        ):
             raise EndpointDiscoveryError("IANA WHOIS response has invalid WHOIS host")
         try:
             ipaddress.ip_address(candidate)
@@ -142,7 +154,11 @@ class IanaWhoisClient:
         try:
             normalized = idna.encode(candidate, uts46=True).decode("ascii")
         except idna.IDNAError as exc:
-            raise EndpointDiscoveryError("IANA WHOIS response has invalid WHOIS host") from exc
-        if len(normalized) > 253 or any(len(label) > 63 for label in normalized.split(".")):
+            raise EndpointDiscoveryError(
+                "IANA WHOIS response has invalid WHOIS host"
+            ) from exc
+        if len(normalized) > 253 or any(
+            len(label) > 63 for label in normalized.split(".")
+        ):
             raise EndpointDiscoveryError("IANA WHOIS response has invalid WHOIS host")
         return normalized

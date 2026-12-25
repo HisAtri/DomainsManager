@@ -43,7 +43,7 @@ class StoredDomainResponseCache(DomainResponseCache):
             if record is None or record.fresh_until <= now:
                 return None
             return self._decode(record)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 缓存解码或存储异常按未命中降级，交由上游实时查询
             return None
 
     async def save(self, response: RawLookupResponse) -> None:
@@ -143,7 +143,7 @@ class StoredRegistryEndpointCache(RegistryEndpointCache):
             if record is None or record.fresh_until <= now:
                 return None
             return self._decode(record)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 缓存解码或存储异常按未命中降级，交由上游实时查询
             return None
 
     async def save(self, endpoint: RegistryEndpoint) -> None:

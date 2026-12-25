@@ -17,7 +17,9 @@ class IanaWhoisParserTests(unittest.TestCase):
 
     def test_rejects_conflicting_referrals(self):
         with self.assertRaisesRegex(EndpointDiscoveryError, "conflicting refer"):
-            IanaWhoisClient.parse_response(b"refer: whois.one.test\nrefer: whois.two.test\n")
+            IanaWhoisClient.parse_response(
+                b"refer: whois.one.test\nrefer: whois.two.test\n"
+            )
 
     def test_rejects_non_hostname_referral(self):
         with self.assertRaisesRegex(EndpointDiscoveryError, "invalid WHOIS host"):
@@ -28,7 +30,9 @@ class IanaWhoisTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_sends_crlf_and_reads_response_until_eof(self):
         received: list[bytes] = []
 
-        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async def handler(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
             received.append(await reader.readuntil(b"\r\n"))
             writer.write(b"domain: COM\r\nrefer: whois.")
             await writer.drain()
@@ -40,7 +44,9 @@ class IanaWhoisTransportTests(unittest.IsolatedAsyncioTestCase):
         port = server.sockets[0].getsockname()[1]
         try:
             client = IanaWhoisClient(
-                open_connection=lambda _host, _port: asyncio.open_connection("127.0.0.1", port)
+                open_connection=lambda _host, _port: asyncio.open_connection(
+                    "127.0.0.1", port
+                )
             )
             record = await client.lookup_domain("example.com")
         finally:
@@ -51,7 +57,9 @@ class IanaWhoisTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.referral_server, "whois.verisign-grs.com")
 
     async def test_rejects_oversized_response(self):
-        async def handler(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        async def handler(
+            _reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
             writer.write(b"x" * 32)
             await writer.drain()
             writer.close()
@@ -61,7 +69,9 @@ class IanaWhoisTransportTests(unittest.IsolatedAsyncioTestCase):
         try:
             client = IanaWhoisClient(
                 max_response_bytes=16,
-                open_connection=lambda _host, _port: asyncio.open_connection("127.0.0.1", port),
+                open_connection=lambda _host, _port: asyncio.open_connection(
+                    "127.0.0.1", port
+                ),
             )
             with self.assertRaisesRegex(EndpointDiscoveryError, "exceeds maximum size"):
                 await client.lookup_domain("example.com")
