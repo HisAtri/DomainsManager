@@ -24,7 +24,8 @@ class RuWhoisParser(KeyValueWhoisParser):
 def create_ru_profile() -> WhoisProfile:
     return WhoisProfile(
         key="ru",
-        suffixes=("ru",),
+        # TCINET 统一运营 .ru、.su 与西里尔 IDN .рф，WHOIS 格式完全一致
+        suffixes=("ru", "su", "рф"),
         query_strategy=StandardWhoisQuery(),
         parser=RuWhoisParser(
             key="ru",

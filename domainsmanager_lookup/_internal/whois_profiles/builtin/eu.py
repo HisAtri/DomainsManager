@@ -29,7 +29,8 @@ class EuWhoisParser(KeyValueWhoisParser):
 def create_eu_profile() -> WhoisProfile:
     return WhoisProfile(
         key="eu",
-        suffixes=("eu",),
+        # EURid 使用 ACE/Punycode 查询统一服务 .eu、.ею（西里尔）与 .ευ（希腊）
+        suffixes=("eu", "ею", "ευ"),
         query_strategy=StandardWhoisQuery(),
         parser=EuWhoisParser(
             key="eu",

@@ -46,7 +46,8 @@ class HkWhoisParser(KeyValueWhoisParser):
 def create_hk_profile() -> WhoisProfile:
     return WhoisProfile(
         key="hk",
-        suffixes=("hk",),
+        # HKIRC 统一托管 .hk 与 .香港，共享同一 WHOIS 服务与报文结构
+        suffixes=("hk", "香港"),
         query_strategy=StandardWhoisQuery(),
         parser=HkWhoisParser(
             key="hk",

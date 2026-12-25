@@ -50,7 +50,8 @@ class TwWhoisParser(KeyValueWhoisParser):
 def create_tw_profile() -> WhoisProfile:
     return WhoisProfile(
         key="tw",
-        suffixes=("tw",),
+        # TWNIC 统一托管 .tw 与简体中文 IDN .台湾，报文结构一致
+        suffixes=("tw", "台湾"),
         query_strategy=StandardWhoisQuery(),
         parser=TwWhoisParser(
             key="tw",

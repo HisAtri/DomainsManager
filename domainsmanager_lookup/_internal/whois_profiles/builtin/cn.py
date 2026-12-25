@@ -9,7 +9,8 @@ from domainsmanager_lookup._internal.whois_profiles.query import StandardWhoisQu
 def create_cn_profile() -> WhoisProfile:
     return WhoisProfile(
         key="cn",
-        suffixes=("cn", "公司.cn", "网络.cn"),
+        # CNNIC 统一托管 .cn 及中文 IDN ccTLD（.中国/.中國），响应格式一致
+        suffixes=("cn", "公司.cn", "网络.cn", "中国", "中國"),
         query_strategy=StandardWhoisQuery(),
         parser=KeyValueWhoisParser(
             key="cn",

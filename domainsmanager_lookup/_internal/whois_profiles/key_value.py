@@ -232,9 +232,24 @@ class KeyValueWhoisParser(WhoisResponseParser):
         if value is None:
             return None
         normalized = value.casefold().strip()
-        if normalized in {"signed", "yes", "true", "active"}:
+        # 兼容各 ccTLD 注册局常见的委托签名表述（如 .se/.nu/.dk/.sa）
+        if normalized in {
+            "signed",
+            "signed delegation",
+            "signeddelegation",
+            "yes",
+            "true",
+            "active",
+        }:
             return True
-        if normalized in {"unsigned", "no", "false", "inactive"}:
+        if normalized in {
+            "unsigned",
+            "unsigned delegation",
+            "unsigneddelegation",
+            "no",
+            "false",
+            "inactive",
+        }:
             return False
         return None
 
