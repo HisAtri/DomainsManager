@@ -582,6 +582,62 @@ class DomainLookupServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.calls, 1)
         self.assertEqual(rdap.calls, 2)
 
+    async def test_rdap_and_iana_clients_reject_oversized_responses(self):
+        from domainsmanager_lookup._internal.errors import (
+            EndpointDiscoveryError,
+            ProtocolUnavailableError,
+        )
+
+        domain = DomainNormalizer().normalize("example.com")
+        endpoint = RegistryEndpoint(
+            key="com",
+            tld="com",
+            rdap_urls=["https://rdap.example"],
+            fetched_at=NOW,
+            expires_at=NOW + timedelta(days=1),
+        )
+
+        class OversizedStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for _ in range(4):
+                    yield b"x" * 1024
+
+        def stream_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=OversizedStream())
+
+        def header_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"Content-Length": "4096"},
+                content=b"small",
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(stream_handler)
+        ) as http_client:
+            with self.assertRaises(ProtocolUnavailableError):
+                await RdapClient(
+                    http_client=http_client, max_response_bytes=1024
+                ).query(domain, endpoint)
+            with self.assertRaises(EndpointDiscoveryError):
+                await IanaClient(
+                    http_client=http_client,
+                    max_response_bytes=1024,
+                )._discover_rdap("example.com")
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(header_handler)
+        ) as http_client:
+            with self.assertRaises(ProtocolUnavailableError):
+                await RdapClient(
+                    http_client=http_client, max_response_bytes=1024
+                ).query(domain, endpoint)
+            with self.assertRaises(EndpointDiscoveryError):
+                await IanaClient(
+                    http_client=http_client,
+                    max_response_bytes=1024,
+                )._discover_rdap("example.com")
+
 
 if __name__ == "__main__":
     unittest.main()

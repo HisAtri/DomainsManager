@@ -16,6 +16,8 @@ from domainsmanager_lookup._internal.models.response import (
 )
 from domainsmanager_lookup.endpoint_gate import EndpointRequestGate, rdap_endpoint_key
 
+DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
 
 class RdapClient:
     def __init__(
@@ -25,12 +27,14 @@ class RdapClient:
         cache_ttl: timedelta = timedelta(hours=6),
         not_found_cache_ttl: timedelta = timedelta(minutes=30),
         endpoint_gate: EndpointRequestGate | None = None,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._http_client = http_client
         self._timeout = timeout
         self._cache_ttl = cache_ttl
         self._not_found_cache_ttl = not_found_cache_ttl
         self.endpoint_gate = endpoint_gate
+        self._max_response_bytes = max_response_bytes
 
     async def query(
         self,
@@ -121,14 +125,55 @@ class RdapClient:
     async def _get(self, url: str, *, follow_redirects: bool) -> httpx.Response:
         headers = {"accept": "application/rdap+json, application/json"}
         if self._http_client is not None:
-            return await self._http_client.get(
+            return await self._stream_bounded(
+                self._http_client,
                 url,
                 headers=headers,
-                timeout=self._timeout,
                 follow_redirects=follow_redirects,
             )
         async with httpx.AsyncClient(follow_redirects=follow_redirects) as client:
-            return await client.get(url, headers=headers, timeout=self._timeout)
+            return await self._stream_bounded(
+                client, url, headers=headers, follow_redirects=follow_redirects
+            )
+
+    async def _stream_bounded(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        headers: dict[str, str],
+        follow_redirects: bool,
+    ) -> httpx.Response:
+        # 与 WHOIS 客户端一致限制单次响应体为 2 MiB，防止恶意或异常上游耗尽 Worker 内存。
+        async with client.stream(
+            "GET",
+            url,
+            headers=headers,
+            timeout=self._timeout,
+            follow_redirects=follow_redirects,
+        ) as response:
+            content_length = response.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    declared = int(content_length)
+                except ValueError:
+                    declared = 0
+                if declared > self._max_response_bytes:
+                    raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
+            buffer = bytearray()
+            async for chunk in response.aiter_bytes():
+                buffer.extend(chunk)
+                if len(buffer) > self._max_response_bytes:
+                    raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
+            result = httpx.Response(
+                status_code=response.status_code,
+                headers=response.headers,
+                content=bytes(buffer),
+                request=response.request,
+            )
+            # httpx 将重定向目标保存在实例属性 next_request 上，重建 Response 时需显式保留。
+            result.next_request = response.next_request
+            return result
 
     @staticmethod
     def _validate_related_url(url: str) -> None:

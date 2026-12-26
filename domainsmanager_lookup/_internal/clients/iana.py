@@ -14,6 +14,7 @@ class IanaClient:
     """从 IANA WHOIS 和 RDAP Bootstrap 发现注册局端点。"""
 
     RDAP_BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
+    DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
     def __init__(
         self,
@@ -21,11 +22,13 @@ class IanaClient:
         whois_client: IanaWhoisClient | None = None,
         timeout: float = 15.0,
         cache_ttl: timedelta = timedelta(days=7),
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._http_client = http_client
         self._whois_client = whois_client or IanaWhoisClient(timeout=timeout)
         self._timeout = timeout
         self._cache_ttl = cache_ttl
+        self._max_response_bytes = max_response_bytes
 
     async def discover(self, domain: NormalizedDomain) -> RegistryEndpoint:
         whois_result, rdap_result = await asyncio.gather(
@@ -92,6 +95,31 @@ class IanaClient:
 
     async def _get(self, url: str) -> httpx.Response:
         if self._http_client is not None:
-            return await self._http_client.get(url, timeout=self._timeout)
+            return await self._stream_bounded(self._http_client, url)
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            return await client.get(url, timeout=self._timeout)
+            return await self._stream_bounded(client, url)
+
+    async def _stream_bounded(
+        self, client: httpx.AsyncClient, url: str
+    ) -> httpx.Response:
+        # 对 IANA bootstrap 响应施加 2 MiB 读取上限，避免异常上游响应造成内存溢出。
+        async with client.stream("GET", url, timeout=self._timeout) as response:
+            content_length = response.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    declared = int(content_length)
+                except ValueError:
+                    declared = 0
+                if declared > self._max_response_bytes:
+                    raise EndpointDiscoveryError("IANA RDAP bootstrap 响应体超过上限")
+            buffer = bytearray()
+            async for chunk in response.aiter_bytes():
+                buffer.extend(chunk)
+                if len(buffer) > self._max_response_bytes:
+                    raise EndpointDiscoveryError("IANA RDAP bootstrap 响应体超过上限")
+            return httpx.Response(
+                status_code=response.status_code,
+                headers=response.headers,
+                content=bytes(buffer),
+                request=response.request,
+            )
