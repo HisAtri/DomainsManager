@@ -48,27 +48,15 @@ def integer(
     live: bool = True,
     unit: str | None = None,
 ) -> GlobalSettingDefinition:
-    hard_minimum = (
-        0
-        if key
-        in {
-            "successful_refresh_ttl_seconds",
-            "task_retry_base_seconds",
-            "task_retry_max_seconds",
-            "notification_retry_base_seconds",
-            "notification_retry_max_seconds",
-        }
-        else 1
-    )
-    hard_maximum = 65535 if key == "smtp_port" else None
+    # 严格保留注册表声明的上下限，防止管理员误填极端值（如 1ms 轮询或百万级批次）拖垮服务。
     return GlobalSettingDefinition(
         key,
         group,
         label,
         description,
         "integer",
-        hard_minimum,
-        hard_maximum,
+        minimum,
+        maximum,
         unit,
         None,
         live,
@@ -86,7 +74,7 @@ def number(
     unit: str | None = None,
 ) -> GlobalSettingDefinition:
     return GlobalSettingDefinition(
-        key, group, label, description, "number", 0.001, None, unit, None, live
+        key, group, label, description, "number", minimum, maximum, unit, None, live
     )
 
 
@@ -302,7 +290,7 @@ GLOBAL_SETTINGS = (
         "域名监控",
         "刷新结果复用时长",
         "刷新成功后，该时长内再次刷新会直接显示已有结果，避免频繁查询注册局。",
-        60,
+        0,
         2_592_000,
         unit="秒",
     ),
@@ -328,7 +316,7 @@ GLOBAL_SETTINGS = (
         "刷新任务",
         "首次重试等待时间",
         "刷新失败后等待多久进行第一次重试。",
-        1,
+        0,
         3600,
         unit="秒",
     ),
@@ -337,7 +325,7 @@ GLOBAL_SETTINGS = (
         "刷新任务",
         "重试最长等待时间",
         "连续失败时，两次重试之间的最长间隔。",
-        1,
+        0,
         86_400,
         unit="秒",
     ),
@@ -398,7 +386,7 @@ GLOBAL_SETTINGS = (
         "通知设置",
         "通知首次重试等待时间",
         "通知发送失败后等待多久进行第一次重试。",
-        1,
+        0,
         3600,
         unit="秒",
     ),
@@ -407,7 +395,7 @@ GLOBAL_SETTINGS = (
         "通知设置",
         "通知重试最长等待时间",
         "连续失败时，两次重发之间的最长间隔。",
-        1,
+        0,
         86_400,
         unit="秒",
     ),

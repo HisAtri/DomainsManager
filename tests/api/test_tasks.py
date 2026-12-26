@@ -226,13 +226,53 @@ async def test_admin_settings_allow_business_values_but_reject_invalid_combinati
             data={"username": "task-admin", "password": "123456"},
         )
         headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
-        wide_interval = client.put(
+        max_interval = client.put(
             "/api/v1/admin/settings/check_interval_seconds",
-            json={"value": 3_000_000},
+            json={"value": 2_592_000},
             headers={**headers, "If-Match": "0"},
         )
-        assert wide_interval.status_code == 200
-        assert wide_interval.json()["maximum"] is None
+        assert max_interval.status_code == 200
+        assert max_interval.json()["maximum"] == 2_592_000
+        assert (
+            client.put(
+                "/api/v1/admin/settings/check_interval_seconds",
+                json={"value": 3_000_000},
+                headers={**headers, "If-Match": "1"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                "/api/v1/admin/settings/worker_poll_interval_seconds",
+                json={"value": 0.001},
+                headers={**headers, "If-Match": "0"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                "/api/v1/admin/settings/scheduler_batch_size",
+                json={"value": 100_000},
+                headers={**headers, "If-Match": "0"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                "/api/v1/admin/settings/task_lease_seconds",
+                json={"value": 5},
+                headers={**headers, "If-Match": "0"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                "/api/v1/admin/settings/successful_refresh_ttl_seconds",
+                json={"value": 0},
+                headers={**headers, "If-Match": "0"},
+            ).status_code
+            == 200
+        )
         base_delay = client.put(
             "/api/v1/admin/settings/task_retry_base_seconds",
             json={"value": 100},
