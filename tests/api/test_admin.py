@@ -463,3 +463,68 @@ async def test_admin_list_filters_and_stable_sorting(tmp_path: Path) -> None:
         assert all(
             item["actor_username"] == "alpha" for item in audit_by_actor["items"]
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_domain_patch_validates_if_match_empty_body_and_null_monitor(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        admin = login(client, "admin")
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={"username": "patch-owner", "password": "123456"},
+        )
+        assert registered.status_code == 201
+        owner = {
+            "Authorization": f"Bearer {registered.json()['tokens']['access_token']}"
+        }
+        created = client.post(
+            "/api/v1/domains",
+            json={"name": "patch-test.com", "monitor_enabled": True},
+            headers=owner,
+        )
+        assert created.status_code == 201
+        domain_id = created.json()["domain"]["id"]
+
+        assert (
+            client.patch(
+                f"/api/v1/admin/domains/{domain_id}",
+                json={"notes": "hi"},
+                headers=admin,
+            ).status_code
+            == 428
+        )
+        assert (
+            client.patch(
+                f"/api/v1/admin/domains/{domain_id}",
+                json={"notes": "hi"},
+                headers={**admin, "If-Match": "x1y"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(
+                f"/api/v1/admin/domains/{domain_id}",
+                json={},
+                headers={**admin, "If-Match": '"1"'},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(
+                f"/api/v1/admin/domains/{domain_id}",
+                json={"monitor_enabled": None},
+                headers={**admin, "If-Match": '"1"'},
+            ).status_code
+            == 422
+        )
+        ok = client.patch(
+            f"/api/v1/admin/domains/{domain_id}",
+            json={"notes": "updated"},
+            headers={**admin, "If-Match": '"1"'},
+        )
+        assert ok.status_code == 200
+        assert ok.headers["ETag"] == '"2"'

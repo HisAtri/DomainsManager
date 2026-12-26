@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domainsmanager_api.api.domains import parse_if_match
 from domainsmanager_api.dependencies import (
     AdminUserDependency,
     AuthContextDependency,
@@ -1382,22 +1383,25 @@ async def update_domain_as_admin(
     session: Annotated[AsyncSession, Depends(get_session)],
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> AdminManagedDomainResponse:
-    if (
-        not body.model_fields_set
-        or if_match is None
-        or len(if_match) < 3
-        or not if_match[1:-1].isdigit()
-    ):
+    # 复用用户端 If-Match 解析逻辑：缺失返回 428，未加引号或非规范版本返回 422。
+    version = parse_if_match(if_match)
+    if not body.model_fields_set:
         raise HTTPException(
-            status_code=422 if body.model_fields_set else 428,
+            status_code=422,
             detail={
-                "code": "validation_error"
-                if body.model_fields_set
-                else "precondition_required",
-                "message": "valid fields and If-Match are required",
+                "code": "validation_error",
+                "message": "at least one field is required",
             },
         )
-    version, now = int(if_match[1:-1]), datetime.now(UTC)
+    if "monitor_enabled" in body.model_fields_set and body.monitor_enabled is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "validation_error",
+                "message": "monitor_enabled cannot be null",
+            },
+        )
+    now = datetime.now(UTC)
     values = {"updated_at": now, "version": ManagedDomain.version + 1}
     for field in ("monitor_enabled", "renewal_mode", "notes"):
         if field in body.model_fields_set:
