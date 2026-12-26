@@ -295,7 +295,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
       responses:
-        '204': { description: 密码已修改 }
+        '200':
+          description: 密码已修改并返回新的访问令牌
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -340,7 +344,11 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SetInitialPasswordRequest' }
       responses:
-        '204': { description: 初始密码已设置 }
+        '200':
+          description: 初始密码已设置并返回新的访问令牌
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }

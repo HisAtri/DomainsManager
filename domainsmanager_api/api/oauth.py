@@ -12,10 +12,15 @@ from domainsmanager_api.api.auth import (
     no_store,
     raise_auth_error,
     set_refresh_cookie,
+    token_response,
     user_response,
 )
 from domainsmanager_api.dependencies import AuthContextDependency, CurrentUserDependency
-from domainsmanager_api.schemas.auth import SetUsernameRequest, UserResponse
+from domainsmanager_api.schemas.auth import (
+    SetUsernameRequest,
+    TokenPairResponse,
+    UserResponse,
+)
 from domainsmanager_application.oauth import OAuthError, OAuthService, digest
 from domainsmanager_application.security import (
     InvalidPasswordError,
@@ -336,16 +341,25 @@ async def unlink_linuxdo(
     await unlink("linuxdo", request, current, context)
 
 
-@router.post("/me/password/set", operation_id="setInitialPassword", status_code=204)
+@router.post(
+    "/me/password/set",
+    response_model=TokenPairResponse,
+    operation_id="setInitialPassword",
+)
 async def set_password(
     body: SetPasswordRequest,
     request: Request,
+    response: Response,
     current: CurrentUserDependency,
     context: AuthContextDependency,
-) -> None:
+) -> TokenPairResponse:
     try:
-        await service(request).set_password(current, body.new_password, context)
+        tokens = await service(request).set_password(
+            current, body.new_password, context
+        )
     except OAuthError as error:
         oauth_http_error(error)
     except (InvalidPasswordError, AccountBannedError) as error:
         raise_auth_error(error)
+    no_store(response)
+    return token_response(tokens)

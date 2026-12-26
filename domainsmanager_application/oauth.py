@@ -16,6 +16,7 @@ from domainsmanager_application.services import (
     AuthenticationResult,
     AuthService,
     RegistrationDisabledError,
+    TokenPair,
     UsernameTakenError,
 )
 
@@ -530,7 +531,7 @@ class OAuthService:
 
     async def set_password(
         self, current: AuthenticatedUser, password: str, context: AuthContext
-    ) -> None:
+    ) -> TokenPair:
         self.require_recent(current)
         password_hash = await self.auth._hash_password(password)
         async with self.uow() as uow:
@@ -561,3 +562,11 @@ class OAuthService:
                 )
             )
             await uow.commit()
+        # 首次设密推进 password_changed_at 后同步签发新访问令牌，保持当前会话无缝可用。
+        return TokenPair(
+            access_token=self.auth._access_tokens.issue(
+                user.id, current.session.id, now, now
+            ),
+            refresh_token="",
+            expires_in=int(self.auth._configuration.access_ttl.total_seconds()),
+        )

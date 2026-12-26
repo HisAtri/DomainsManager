@@ -161,12 +161,15 @@ async def test_password_change_keeps_current_session_and_revokes_others(
             "123456",
             CONTEXT,
         )
-    await service.change_password(
+    fresh_tokens = await service.change_password(
         authenticated,
         "123456",
         "654321",
         CONTEXT,
     )
+    assert (
+        await service.authenticate_access_token(fresh_tokens.access_token)
+    ).user.id == registered.user.id
 
     with pytest.raises(InvalidTokenError):
         await service.authenticate_access_token(registered.tokens.access_token)

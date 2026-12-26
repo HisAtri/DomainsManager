@@ -250,7 +250,23 @@ async def test_login_change_password_and_profile_patch(tmp_path: Path) -> None:
             json={"current_password": "123456", "new_password": "654321"},
             headers={"Authorization": f"Bearer {access_token}"},
         )
-        assert changed.status_code == 204
+        assert changed.status_code == 200
+        assert changed.headers["Cache-Control"] == "no-store"
+        new_token = changed.json()["access_token"]
+        assert (
+            client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {new_token}"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {access_token}"},
+            ).status_code
+            == 401
+        )
 
         old_login = client.post(
             "/api/v1/auth/login",

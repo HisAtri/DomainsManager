@@ -147,9 +147,9 @@ class ApiClient {
   oauthLink(provider: OAuthProvider["key"]) { const path = provider === "github" ? "/auth/oauth2/github/authorize" : "/auth/oauth2/linuxdo/authorize"; return this.request<{ authorization_url: string }>(path, { method: "POST" }).then((r) => r.data); }
   oauthAccounts() { return this.request<OAuthAccounts>("/auth/oauth2/accounts").then((r) => r.data); }
   oauthUnlink(provider: OAuthProvider["key"]) { const path = provider === "github" ? "/auth/oauth2/github" : "/auth/oauth2/linuxdo"; return this.request<void>(path, { method: "DELETE" }); }
-  setPassword(new_password: string) { return this.request<void>("/auth/me/password/set", { method: "POST", body: JSON.stringify({ new_password }) }); }
+  async setPassword(new_password: string) { const result = await this.request<Tokens>("/auth/me/password/set", { method: "POST", body: JSON.stringify({ new_password }) }); this.setTokens(result.data); return result.data; }
   updateMe(email: string) { return this.request<User>("/auth/me", { method: "PATCH", body: JSON.stringify({ email: email || null }) }).then((r) => r.data); }
-  changePassword(current_password: string, new_password: string) { return this.request<void>("/auth/me/password", { method: "POST", body: JSON.stringify({ current_password, new_password }) }); }
+  async changePassword(current_password: string, new_password: string) { const result = await this.request<Tokens>("/auth/me/password", { method: "POST", body: JSON.stringify({ current_password, new_password }) }); this.setTokens(result.data); return result.data; }
   settings() { return this.request<Settings>("/auth/me/settings").then((r) => r.data); }
   updateSettings(values: Partial<Settings>) { return this.request<Settings>("/auth/me/settings", { method: "PATCH", body: JSON.stringify(values) }).then((r) => r.data); }
   domains(params: Record<string, string | number | boolean | undefined> = {}) { return this.request<Page<Domain>>(`/domains?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }

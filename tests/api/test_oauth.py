@@ -308,16 +308,17 @@ def test_login_cookie_replay_and_password_setup(client):
         client.delete("/api/v1/auth/oauth2/github", headers=headers).json()["code"]
         == "oauth_last_login_method"
     )
-    assert (
-        client.post(
-            "/api/v1/auth/me/password/set",
-            headers=headers,
-            json={"new_password": "1234567"},
-        ).status_code
-        == 204
+    set_res = client.post(
+        "/api/v1/auth/me/password/set",
+        headers=headers,
+        json={"new_password": "1234567"},
     )
-    token = client.post("/api/v1/auth/token/refresh").json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
+    assert set_res.status_code == 200
+    assert set_res.headers["Cache-Control"] == "no-store"
+    fresh_headers = {"Authorization": f"Bearer {set_res.json()['access_token']}"}
+    assert client.get("/api/v1/auth/me", headers=fresh_headers).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+    headers = fresh_headers
     assert (
         client.post(
             "/api/v1/auth/me/password/set",

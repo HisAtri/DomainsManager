@@ -413,7 +413,7 @@ class AuthService:
         current_password: str,
         new_password: str,
         context: AuthContext,
-    ) -> None:
+    ) -> TokenPair:
         validate_password(new_password)
         original_hash = authenticated.user.password_hash
         if not await self._verify_password(current_password, original_hash):
@@ -445,6 +445,15 @@ class AuthService:
                 self._audit("user.password_changed", now, context, user.id, user.id)
             )
             await uow.commit()
+        # 推进 password_changed_at 后立即签发与当前保留会话绑定的新访问令牌，
+        # 避免客户端紧接着的请求因旧 pwd 声明触发 401。
+        return TokenPair(
+            access_token=self._access_tokens.issue(
+                user.id, authenticated.session.id, now, now
+            ),
+            refresh_token="",
+            expires_in=int(self._configuration.access_ttl.total_seconds()),
+        )
 
     async def bootstrap_first_admin(
         self,

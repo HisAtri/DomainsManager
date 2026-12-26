@@ -478,18 +478,19 @@ async def resend_email_verification(
 
 @router.post(
     "/me/password",
-    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=TokenPairResponse,
     operation_id="changePassword",
     tags=["Current user"],
 )
 async def change_password(
     request: ChangePasswordRequest,
+    response: Response,
     current: CurrentUserDependency,
     auth: AuthServiceDependency,
     context: AuthContextDependency,
-) -> None:
+) -> TokenPairResponse:
     try:
-        await auth.change_password(
+        tokens = await auth.change_password(
             current,
             request.current_password,
             request.new_password,
@@ -497,6 +498,8 @@ async def change_password(
         )
     except AUTH_ERRORS as error:
         raise_auth_error(error)
+    no_store(response)
+    return token_response(tokens)
 
 
 @router.get(
