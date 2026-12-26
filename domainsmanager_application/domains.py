@@ -108,7 +108,12 @@ def warning_days_from_preferences(preferences: dict[str, object] | None) -> int:
     raw = None if preferences is None else preferences.get("expiration_warning_days")
     if not isinstance(raw, list):
         return DEFAULT_EXPIRATION_WARNING_DAYS
-    days = [item for item in raw if isinstance(item, int)]
+    # Python 中 bool 是 int 的子类，必须排除布尔值和非法非正数，避免 True 被当作 1 天。
+    days = [
+        item
+        for item in raw
+        if isinstance(item, int) and not isinstance(item, bool) and item > 0
+    ]
     return max(days) if days else DEFAULT_EXPIRATION_WARNING_DAYS
 
 

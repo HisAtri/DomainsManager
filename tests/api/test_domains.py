@@ -322,3 +322,21 @@ async def test_domain_stats_and_lifecycle_filters_keep_expired_separate(
             headers=headers,
         )
         assert rejected.status_code == 422
+
+
+def test_warning_days_from_preferences_ignores_booleans_and_non_positive() -> None:
+    from domainsmanager_application.domains import (
+        DEFAULT_EXPIRATION_WARNING_DAYS,
+        warning_days_from_preferences,
+    )
+
+    assert (
+        warning_days_from_preferences({"expiration_warning_days": [True, False, 0, -5]})
+        == DEFAULT_EXPIRATION_WARNING_DAYS
+    )
+    assert (
+        warning_days_from_preferences(
+            {"expiration_warning_days": [True, -3, 0, 7, 14, "30"]}
+        )
+        == 14
+    )
