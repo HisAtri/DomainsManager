@@ -17,7 +17,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -70,11 +72,12 @@ class AppUser(TimestampMixin, Base):
         String(128), unique=True, nullable=False
     )
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+    # 与 Alembic 迁移保持一致，使用方言无关的 true()/false() 以兼容 SQLite 和 PostgreSQL。
     password_auth_enabled: Mapped[bool] = mapped_column(
-        Boolean, default=True, server_default=text("true"), nullable=False
+        Boolean, default=True, server_default=true(), nullable=False
     )
     username_setup_required: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=text("false"), nullable=False
+        Boolean, default=False, server_default=false(), nullable=False
     )
     email: Mapped[str | None] = mapped_column(String(320))
     pending_email: Mapped[str | None] = mapped_column(String(320))
