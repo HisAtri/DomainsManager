@@ -14,6 +14,7 @@ class PublicSiteConfig(StrictModel):
     revision: str
     registration_enabled: bool
     smtp_enabled: bool
+    email_verification_enabled: bool = False
     anti_bot_mode: str = "disabled"
     turnstile_site_key: str = ""
     site_name: str

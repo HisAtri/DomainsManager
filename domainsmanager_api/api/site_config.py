@@ -17,6 +17,13 @@ from domainsmanager_api.schemas.site_config import PublicSiteConfig
 from domainsmanager_persistence.models import GlobalSetting
 
 router = APIRouter(prefix="/site", tags=["Site configuration"])
+_EXTRA_PUBLIC_KEYS = (
+    "registration_enabled",
+    "smtp_enabled",
+    "email_verification_enabled",
+    "anti_bot_mode",
+    "turnstile_site_key",
+)
 
 
 @router.get(
@@ -28,13 +35,12 @@ async def get_public_site_config(
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: RuntimeSettingsDependency,
 ) -> PublicSiteConfig | Response:
+    all_keys = [item.key for item in SITE_SETTINGS] + list(_EXTRA_PUBLIC_KEYS)
     rows = {
         row.key: row
         for row in (
             await session.execute(
-                select(GlobalSetting).where(
-                    GlobalSetting.key.in_([item.key for item in SITE_SETTINGS])
-                )
+                select(GlobalSetting).where(GlobalSetting.key.in_(all_keys))
             )
         ).scalars()
     }
@@ -50,46 +56,40 @@ async def get_public_site_config(
         else:
             values[definition.key] = row.value
             revisions.append(f"{row.key}:{row.version}")
-    registration = GLOBAL_SETTING_BY_KEY["registration_enabled"]
-    registration_row = (
-        await session.execute(
-            select(GlobalSetting).where(GlobalSetting.key == registration.key)
+
+    # 将反机器人与邮箱验证开关一并纳入 ETag 计算，避免配置变更后客户端仍命中 304。
+    for key in _EXTRA_PUBLIC_KEYS:
+        row = rows.get(key)
+        if row is not None:
+            revisions.append(f"{row.key}:{row.version}")
+
+    def read_bool(key: str) -> bool:
+        row = rows.get(key)
+        return (
+            row.value == "true"
+            if row is not None
+            else bool(GLOBAL_SETTING_BY_KEY[key].default(settings))
         )
-    ).scalar_one_or_none()
-    if registration_row is None:
-        registration_enabled = bool(registration.default(settings))
-    else:
-        registration_enabled = registration_row.value == "true"
-        revisions.append(f"{registration_row.key}:{registration_row.version}")
-    smtp = GLOBAL_SETTING_BY_KEY["smtp_enabled"]
-    smtp_row = (
-        await session.execute(
-            select(GlobalSetting).where(GlobalSetting.key == smtp.key)
+
+    def read_str(key: str) -> str:
+        row = rows.get(key)
+        return (
+            row.value
+            if row is not None
+            else str(GLOBAL_SETTING_BY_KEY[key].default(settings))
         )
-    ).scalar_one_or_none()
-    if smtp_row is None:
-        smtp_enabled = bool(smtp.default(settings))
-    else:
-        smtp_enabled = smtp_row.value == "true"
-        revisions.append(f"{smtp_row.key}:{smtp_row.version}")
+
     revision = hashlib.sha256("|".join(revisions).encode()).hexdigest()[:16]
     etag = f'"{revision}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
-    anti_bot = GLOBAL_SETTING_BY_KEY["anti_bot_mode"]
-    anti_bot_row = await session.get(GlobalSetting, anti_bot.key)
-    site_key = GLOBAL_SETTING_BY_KEY["turnstile_site_key"]
-    site_key_row = await session.get(GlobalSetting, site_key.key)
     return PublicSiteConfig(
         revision=revision,
-        registration_enabled=registration_enabled,
-        smtp_enabled=smtp_enabled,
-        anti_bot_mode=anti_bot_row.value
-        if anti_bot_row
-        else str(anti_bot.default(settings)),
-        turnstile_site_key=site_key_row.value
-        if site_key_row
-        else str(site_key.default(settings)),
+        registration_enabled=read_bool("registration_enabled"),
+        smtp_enabled=read_bool("smtp_enabled"),
+        email_verification_enabled=read_bool("email_verification_enabled"),
+        anti_bot_mode=read_str("anti_bot_mode"),
+        turnstile_site_key=read_str("turnstile_site_key"),
         **values,
     )

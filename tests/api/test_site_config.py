@@ -202,3 +202,59 @@ def test_footer_links_reject_unsafe_urls(tmp_path: Path) -> None:
             json={"value": [{"label": "bad", "url": "javascript:alert(1)"}]},
         )
         assert response.status_code == 422
+
+
+@pytest.mark.api
+def test_site_config_etag_changes_for_anti_bot_and_email_verification(
+    tmp_path: Path,
+) -> None:
+    with make_client(tmp_path) as client:
+        login = client.post(
+            "/api/v1/auth/login", data={"username": "admin", "password": "123456"}
+        )
+        headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
+        first = client.get("/api/v1/site/config")
+        assert first.status_code == 200
+        assert first.json()["email_verification_enabled"] is False
+        etag_1 = first.headers["ETag"]
+        assert (
+            client.get(
+                "/api/v1/site/config", headers={"If-None-Match": etag_1}
+            ).status_code
+            == 304
+        )
+
+        # 变更 anti_bot_mode 与 turnstile_site_key 必须使旧 ETag 失效。
+        updated_bot = client.put(
+            "/api/v1/admin/settings/anti_bot_mode",
+            json={"value": "turnstile"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert updated_bot.status_code == 200
+        second = client.get("/api/v1/site/config", headers={"If-None-Match": etag_1})
+        assert second.status_code == 200
+        assert second.json()["anti_bot_mode"] == "turnstile"
+        etag_2 = second.headers["ETag"]
+        assert etag_2 != etag_1
+
+        updated_key = client.put(
+            "/api/v1/admin/settings/turnstile_site_key",
+            json={"value": "pk_test_123"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert updated_key.status_code == 200
+        third = client.get("/api/v1/site/config", headers={"If-None-Match": etag_2})
+        assert third.status_code == 200
+        assert third.json()["turnstile_site_key"] == "pk_test_123"
+        etag_3 = third.headers["ETag"]
+        assert etag_3 != etag_2
+
+        updated_verify = client.put(
+            "/api/v1/admin/settings/email_verification_enabled",
+            json={"value": True},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert updated_verify.status_code == 200
+        fourth = client.get("/api/v1/site/config", headers={"If-None-Match": etag_3})
+        assert fourth.status_code == 200
+        assert fourth.json()["email_verification_enabled"] is True
