@@ -249,6 +249,19 @@ function useRoute() {
   ] as const;
 }
 
+function useEscapeClose(onClose: () => void) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // 抽屉内嵌确认弹窗打开时，优先交给弹窗处理 Escape，避免一次按键同时关闭两层。
+      if (document.querySelector('[role="dialog"][data-state="open"]')) return;
+      onClose();
+    };
+    addEventListener("keydown", onKeyDown);
+    return () => removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+}
+
 // 显式区分成功、错误与普通提示，避免靠文案正则猜测导致“密码已设置/会话已撤销”等误判为报错。
 function Flash({ flash }: { flash: FlashState | null }) {
   if (!flash) return null;
@@ -1533,7 +1546,21 @@ function DomainTable({
             const dnssecState =
               domain.dnssec_enabled === true ? "enabled" : domain.dnssec_enabled === false ? "disabled" : "unknown";
             return (
-              <tr key={domain.id} onClick={() => onSelect?.(domain)}>
+              <tr
+                key={domain.id}
+                tabIndex={onSelect ? 0 : undefined}
+                onClick={() => onSelect?.(domain)}
+                onKeyDown={
+                  onSelect
+                    ? (event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        if (event.target !== event.currentTarget) return;
+                        event.preventDefault();
+                        onSelect(domain);
+                      }
+                    : undefined
+                }
+              >
                 <td>
                   <div className="domain-cell">
                     <strong className="domain-name">{domain.identity.unicode_name}</strong>
@@ -1923,10 +1950,17 @@ function DomainDetail({
     refreshBusy(mode) ? (taskRunning ? "刷新中…" : "正在校验…") : idle;
   const remainingDays = daysUntil(lifecycleDate(domain));
   const notesDirty = notesDraft !== (domain.notes || "");
+  useEscapeClose(onClose);
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer wide-drawer" onClick={(e) => e.stopPropagation()}>
+      <aside
+        className="drawer wide-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${domain.identity.unicode_name} 域名详情`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <button className="drawer-close" onClick={onClose} aria-label="关闭">
           <X size={19} />
         </button>
@@ -3238,9 +3272,17 @@ function AdminUserDetail({
     onMessage("用户会话已撤销", "success");
   }
 
+  useEscapeClose(onClose);
+
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer wide-drawer admin-user-detail" onClick={(event) => event.stopPropagation()}>
+      <aside
+        className="drawer wide-drawer admin-user-detail"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${user.username} 用户详情`}
+        onClick={(event) => event.stopPropagation()}
+      >
         <button className="drawer-close" onClick={onClose} aria-label="关闭">
           <X size={19} />
         </button>
@@ -4195,10 +4237,17 @@ function AdminDomainDetail({
   }
 
   const notesDirty = notesDraft !== (domain.notes || "");
+  useEscapeClose(onClose);
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer wide-drawer" onClick={(event) => event.stopPropagation()}>
+      <aside
+        className="drawer wide-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${domain.identity.unicode_name} 全局域名详情`}
+        onClick={(event) => event.stopPropagation()}
+      >
         <button className="drawer-close" onClick={onClose} aria-label="关闭">
           <X size={19} />
         </button>

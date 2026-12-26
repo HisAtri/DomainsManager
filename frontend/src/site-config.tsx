@@ -37,15 +37,25 @@ function replaceStyle(css: string) {
   document.head.appendChild(style);
 }
 
+// 记录通过 HTML 注入的完整节点列表（含文本与注释节点），确保重新应用或卸载时彻底清理。
+const injectedNodes = new Map<string, Node[]>();
+
 function replaceHtml(target: HTMLElement, html: string, marker: string) {
+  const previous = injectedNodes.get(marker);
+  if (previous) {
+    previous.forEach((node) => node.parentNode?.removeChild(node));
+    injectedNodes.delete(marker);
+  }
   target.querySelectorAll(`[data-site-injection="${marker}"]`).forEach((node) => node.remove());
   if (!html) return;
   const template = document.createElement("template");
   template.innerHTML = html;
-  Array.from(template.content.childNodes).forEach((node) => {
+  const nodes = Array.from(template.content.childNodes);
+  nodes.forEach((node) => {
     if (node instanceof HTMLElement) node.dataset.siteInjection = marker;
     target.appendChild(node);
   });
+  injectedNodes.set(marker, nodes);
 }
 
 function replaceScript(code: string, marker: string) {
@@ -167,7 +177,7 @@ export function SiteFooter() {
         {links.length > 0 && (
           <nav className="site-footer-links" aria-label="页脚链接">
             {links.map((link, index) => (
-              <span className="site-footer-item" key={`${link.label}-${link.url}`}>
+              <span className="site-footer-item" key={`${index}-${link.label}-${link.url}`}>
                 {index > 0 && <span className="site-footer-dot" aria-hidden="true">·</span>}
                 <a href={link.url} target="_blank" rel="noreferrer">{link.label}</a>
               </span>
