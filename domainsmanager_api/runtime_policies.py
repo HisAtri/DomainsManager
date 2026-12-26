@@ -29,6 +29,8 @@ class RuntimePolicies(BaseModel):
     normal_rate_limit_window_seconds: int = Field(default=120, ge=1, le=86_400)
     expensive_rate_limit_attempts: int = Field(default=30, ge=1, le=10_000)
     expensive_rate_limit_window_seconds: int = Field(default=120, ge=1, le=86_400)
+    # 匿名接口 IP 限流默认关闭且仅信任 X-Real-IP，避免未正确透传代理头或 CDN 回源拓扑下误伤边缘节点 IP。
+    anonymous_ip_rate_limit_enabled: bool = False
     check_interval_seconds: int = Field(default=604_800, ge=1)
     successful_refresh_ttl_seconds: int = Field(default=1_800, ge=0)
     task_lease_seconds: int = Field(default=120, ge=1)

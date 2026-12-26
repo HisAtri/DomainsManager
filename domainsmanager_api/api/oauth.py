@@ -16,6 +16,7 @@ from domainsmanager_api.api.auth import (
     user_response,
 )
 from domainsmanager_api.dependencies import AuthContextDependency, CurrentUserDependency
+from domainsmanager_api.rate_limit import enforce_anonymous_ip_rate_limit
 from domainsmanager_api.schemas.auth import (
     SetUsernameRequest,
     TokenPairResponse,
@@ -91,17 +92,8 @@ def cookie_options(request: Request, *, base_url: str | None = None) -> dict:
 
 
 async def limit(request: Request) -> None:
-    # 仅使用直接连接地址；代理转发地址的信任由服务器部署配置负责。
-    subject = digest(request.client.host if request.client else "unknown")
-    allowed, retry_after = await request.app.state.resources.rate_limiter.consume(
-        "oauth:" + subject, "expensive"
-    )
-    if not allowed:
-        raise HTTPException(
-            429,
-            detail={"code": "rate_limited", "message": "Too many OAuth requests"},
-            headers={"Retry-After": str(retry_after)},
-        )
+    # 默认不按直连 IP 限流，仅在管理员显式启用后依据 X-Real-IP 执行限流。
+    await enforce_anonymous_ip_rate_limit(request, "oauth:ip", "expensive")
 
 
 @router.get(

@@ -148,6 +148,7 @@ async def test_redis_backend_requires_its_url_at_startup(tmp_path: Path) -> None
 async def test_unauthenticated_auth_and_anti_bot_endpoints_are_rate_limited(
     tmp_path: Path,
 ) -> None:
+    """默认关闭匿名 IP 限流时，登录按用户名、刷新按令牌隔离，匿名挑战与注册不按直连 IP 误伤。"""
     client = await make_client(
         tmp_path,
         normal_rate_limit_attempts=2,
@@ -157,7 +158,7 @@ async def test_unauthenticated_auth_and_anti_bot_endpoints_are_rate_limited(
         assert (
             client.post(
                 "/api/v1/auth/login",
-                data={"username": "admin", "password": "wrong"},
+                data={"username": "Admin", "password": "wrong"},
             ).status_code
             == 401
         )
@@ -176,11 +177,183 @@ async def test_unauthenticated_auth_and_anti_bot_endpoints_are_rate_limited(
         assert limited_login.headers["Retry-After"]
         assert limited_login.headers["Cache-Control"] == "no-store"
 
-        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 404
-        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 404
-        limited_captcha = client.get("/api/v1/anti-bot/captcha?operation=login")
-        assert limited_captcha.status_code == 429
-        assert limited_captcha.headers["Retry-After"]
+        # 不同用户名不受同一出口 IP 的登录限流影响。
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "other-user", "password": "wrong"},
+            ).status_code
+            == 401
+        )
+
+        # 默认不对匿名挑战签发与注册施加直连 IP 限流。
+        for _ in range(3):
+            assert (
+                client.get("/api/v1/anti-bot/captcha?operation=login").status_code
+                == 404
+            )
+        for index in range(3):
+            assert (
+                client.post(
+                    "/api/v1/auth/register",
+                    json={"username": f"open-reg-{index}", "password": "123456"},
+                ).status_code
+                == 201
+            )
+
+        # 刷新接口默认按 Refresh Cookie 摘要限流，不同令牌互不影响。
+        for _ in range(2):
+            assert (
+                client.post(
+                    "/api/v1/auth/token/refresh",
+                    cookies={"domainsmanager_refresh": "token-alpha"},
+                ).status_code
+                == 401
+            )
+        assert (
+            client.post(
+                "/api/v1/auth/token/refresh",
+                cookies={"domainsmanager_refresh": "token-alpha"},
+            ).status_code
+            == 429
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/token/refresh",
+                cookies={"domainsmanager_refresh": "token-beta"},
+            ).status_code
+            == 401
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_opt_in_x_real_ip_anonymous_rate_limiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """显式开启后仅依据规范化 X-Real-IP 对匿名入口限流，并拦截伪造 Turnstile 请求放大。"""
+    import httpx
+
+    verify_calls = 0
+
+    async def siteverify(_client, _url: str, *, data: dict[str, str]):
+        nonlocal verify_calls
+        verify_calls += 1
+        assert "remoteip" not in data
+        return httpx.Response(200, json={"success": False, "action": "login"})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", siteverify)
+
+    client = await make_client(
+        tmp_path,
+        normal_rate_limit_attempts=2,
+        expensive_rate_limit_attempts=2,
+        anonymous_ip_rate_limit_enabled=True,
+        anti_bot_mode="turnstile",
+        turnstile_site_key="site-key",
+        turnstile_secret_key="secret-key",
+    )
+    with client:
+        # 同一 X-Real-IP 下随机更换用户名仍共享桶，且第 3 次在调用 siteverify 前被 429 拦截。
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "u1", "password": "wrong", "turnstile_token": "t1"},
+                headers={
+                    "X-Real-IP": "198.51.100.10",
+                    "X-Forwarded-For": "203.0.113.1",
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "u2", "password": "wrong", "turnstile_token": "t2"},
+                headers={
+                    "X-Real-IP": "198.51.100.10",
+                    "X-Forwarded-For": "203.0.113.2",
+                },
+            ).status_code
+            == 422
+        )
+        limited_login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "u3", "password": "wrong", "turnstile_token": "t3"},
+            headers={"X-Real-IP": "198.51.100.10", "X-Forwarded-For": "203.0.113.3"},
+        )
+        assert limited_login.status_code == 429
+        assert verify_calls == 2
+
+        # 不同 X-Real-IP 独立计数。
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "u4", "password": "wrong", "turnstile_token": "t4"},
+                headers={"X-Real-IP": "198.51.100.11"},
+            ).status_code
+            == 422
+        )
+        assert verify_calls == 3
+
+        # 缺失 X-Real-IP 时忽略 X-Forwarded-For，统一归入 missing 桶。
+        for index in range(2):
+            assert (
+                client.post(
+                    "/api/v1/auth/register",
+                    json={"username": f"miss-{index}", "password": "123456"},
+                    headers={"X-Forwarded-For": f"203.0.113.{10 + index}"},
+                ).status_code
+                == 422
+            )
+        assert (
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "miss-2", "password": "123456"},
+                headers={"X-Forwarded-For": "203.0.113.99"},
+            ).status_code
+            == 429
+        )
+
+        # IPv6 地址规范化后共享同一限流桶。
+        assert (
+            client.get(
+                "/api/v1/anti-bot/captcha?operation=login",
+                headers={"X-Real-IP": "2001:0db8::1"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                "/api/v1/anti-bot/captcha?operation=login",
+                headers={"X-Real-IP": "2001:db8::1"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                "/api/v1/anti-bot/captcha?operation=login",
+                headers={"X-Real-IP": "2001:0db8:0000::1"},
+            ).status_code
+            == 429
+        )
+
+        # OAuth 授权入口同样按 X-Real-IP 执行限流。
+        for _ in range(2):
+            assert (
+                client.get(
+                    "/api/v1/auth/oauth2/github/authorize",
+                    headers={"X-Real-IP": "198.51.100.20"},
+                ).status_code
+                == 404
+            )
+        assert (
+            client.get(
+                "/api/v1/auth/oauth2/github/authorize",
+                headers={"X-Real-IP": "198.51.100.20"},
+            ).status_code
+            == 429
+        )
 
 
 @pytest.mark.asyncio

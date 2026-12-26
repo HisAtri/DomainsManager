@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+from ipaddress import ip_address
 from threading import Lock
 from time import monotonic
 from typing import Protocol
+
+from fastapi import HTTPException, Request
 
 from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
@@ -198,6 +201,59 @@ class RateLimiter:
         self, namespace: str, token_key: str, ttl_seconds: int
     ) -> bool:
         return await self._store.consume_once(namespace, token_key, ttl_seconds)
+
+
+def extract_real_ip(request: Request) -> str | None:
+    """仅从反向代理写入的 X-Real-IP 提取并规范化客户端 IP。
+
+    故意忽略 X-Forwarded-For 与 request.client.host，避免复杂 CDN/LB 拓扑下误伤边缘节点 IP，
+    或因未配置可信代理链导致伪造头绕过限流。
+    """
+    raw = request.headers.get("x-real-ip")
+    if not raw:
+        return None
+    candidate = raw.strip()
+    if not candidate:
+        return None
+    try:
+        return ip_address(candidate).compressed
+    except ValueError:
+        return None
+
+
+async def enforce_subject_rate_limit(
+    request: Request, subject: str, policy: str
+) -> None:
+    """按指定主体与策略执行限流，超限时统一返回 429 rate_limited。"""
+    allowed, retry_after = await request.app.state.resources.rate_limiter.consume(
+        subject, policy
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "rate_limited", "message": "Too many requests"},
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
+
+async def enforce_anonymous_ip_rate_limit(
+    request: Request, scope: str, policy: str
+) -> None:
+    """在管理员显式开启后，仅依据 X-Real-IP 对匿名入口限流。
+
+    缺失或非法 X-Real-IP 统一落入 missing 桶，防止客户端省略或伪造非法头绕过已开启的限流。
+    """
+    resources = request.app.state.resources
+    await resources.ensure_fresh_policies()
+    if not resources.policies.anonymous_ip_rate_limit_enabled:
+        return
+    real_ip = extract_real_ip(request)
+    bucket = (
+        sha256(real_ip.encode("utf-8")).hexdigest()[:32]
+        if real_ip is not None
+        else "missing"
+    )
+    await enforce_subject_rate_limit(request, f"{scope}:{bucket}", policy)
 
 
 def create_rate_limiter(

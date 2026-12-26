@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_api.dependencies import get_session
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
+from domainsmanager_api.rate_limit import enforce_anonymous_ip_rate_limit
 from domainsmanager_persistence.models import GlobalSetting
 
 Operation = Literal["register", "login", "create_domain", "refresh_domain"]
@@ -39,23 +40,6 @@ class CaptchaChallenge(BaseModel):
 def _fernet(request: Request) -> Fernet:
     secret = request.app.state.settings.jwt_secret_key.get_secret_value()
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
-
-
-def _client_subject(request: Request, scope: str) -> str:
-    host = request.client.host if request.client else "unknown"
-    return f"{scope}:{hashlib.sha256(host.encode('utf-8')).hexdigest()[:32]}"
-
-
-async def _enforce_anti_bot_rate_limit(request: Request, scope: str) -> None:
-    allowed, retry_after = await request.app.state.resources.rate_limiter.consume(
-        _client_subject(request, scope), "normal"
-    )
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail={"code": "rate_limited", "message": "Too many requests"},
-            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
-        )
 
 
 def _render_captcha_png(
@@ -128,7 +112,7 @@ async def captcha(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> CaptchaChallenge:
-    await _enforce_anti_bot_rate_limit(request, "anti_bot:captcha")
+    await enforce_anonymous_ip_rate_limit(request, "anti_bot:captcha:ip", "normal")
     settings = await config(session, request)
     if settings["anti_bot_mode"] != "image_captcha" or operation not in {
         "register",
@@ -170,7 +154,7 @@ async def pow(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict:
-    await _enforce_anti_bot_rate_limit(request, "anti_bot:pow")
+    await enforce_anonymous_ip_rate_limit(request, "anti_bot:pow:ip", "normal")
     settings = await config(session, request)
     if settings["anti_bot_mode"] != "image_captcha":
         raise HTTPException(404)
@@ -259,12 +243,12 @@ async def verify(
         reject()
     try:
         async with httpx.AsyncClient(timeout=5) as client:
+            # Turnstile 的 remoteip 为可选参数；反代/CDN 拓扑下传递不准确的节点 IP 反而会影响校验结果。
             response = await client.post(
                 "https://challenges.cloudflare.com/turnstile/v0/siteverify",
                 data={
                     "secret": settings["turnstile_secret_key"],
                     "response": turnstile_token,
-                    "remoteip": request.client.host if request.client else "",
                 },
             )
         result = response.json()

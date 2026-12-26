@@ -24,6 +24,10 @@ from domainsmanager_api.email_verification import (
     validate_site_url,
 )
 from domainsmanager_api.notifier import send_verification_email
+from domainsmanager_api.rate_limit import (
+    enforce_anonymous_ip_rate_limit,
+    enforce_subject_rate_limit,
+)
 from domainsmanager_api.schemas.auth import (
     AuthResultResponse,
     ChangePasswordRequest,
@@ -158,23 +162,6 @@ def raise_auth_error(error: Exception) -> None:
     ) from error
 
 
-async def _enforce_ip_rate_limit(
-    request: Request, scope: str, policy: str = "expensive"
-) -> None:
-    """对未登录认证入口按客户端直连 IP 限流，防止撞库、恶意批量注册与令牌枚举。"""
-    host = request.client.host if request.client else "unknown"
-    subject = f"{scope}:{hashlib.sha256(host.encode('utf-8')).hexdigest()[:32]}"
-    allowed, retry_after = await request.app.state.resources.rate_limiter.consume(
-        subject, policy
-    )
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={"code": "rate_limited", "message": "Too many requests"},
-            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
-        )
-
-
 @router.post(
     "/register",
     response_model=AuthResultResponse,
@@ -189,8 +176,8 @@ async def register(
     context: AuthContextDependency,
     anti_bot_session: Annotated[AsyncSession, Depends(get_session)],
 ) -> AuthResultResponse:
-    await request.app.state.resources.ensure_fresh_policies()
-    await _enforce_ip_rate_limit(request, "auth:register", "expensive")
+    # 若管理员开启匿名 IP 限流，须在调用 Turnstile/验证逻辑前拦截，防止以服务器为跳板放大验证请求。
+    await enforce_anonymous_ip_rate_limit(request, "auth:register:ip", "expensive")
     await verify_anti_bot(
         request,
         anti_bot_session,
@@ -287,8 +274,14 @@ async def login(
     turnstile_token: str | None = Form(default=None),
 ) -> AuthResultResponse:
     del scope
-    await request.app.state.resources.ensure_fresh_policies()
-    await _enforce_ip_rate_limit(request, "auth:login", "expensive")
+    # 开启匿名 IP 限流时优先按 X-Real-IP 拦截随机撞库与伪造验证令牌转发；默认仍按规范化用户名隔离限流。
+    await enforce_anonymous_ip_rate_limit(request, "auth:login:ip", "expensive")
+    user_key = hashlib.sha256(username.strip().casefold().encode("utf-8")).hexdigest()[
+        :32
+    ]
+    await enforce_subject_rate_limit(
+        request, f"auth:login:user:{user_key}", "expensive"
+    )
     await verify_anti_bot(
         request,
         session,
@@ -334,11 +327,15 @@ async def refresh_token(
     auth: AuthServiceDependency,
     context: AuthContextDependency,
 ) -> TokenPairResponse:
-    await request.app.state.resources.ensure_fresh_policies()
-    await _enforce_ip_rate_limit(request, "auth:refresh", "normal")
+    await enforce_anonymous_ip_rate_limit(request, "auth:refresh:ip", "normal")
     token = request.cookies.get(request.app.state.settings.refresh_cookie_name)
     if token is None:
         raise_auth_error(InvalidTokenError("refresh token is required"))
+    # 刷新接口按令牌摘要限流，避免共享反代/CDN 边缘节点 IP 的不同用户互相触发 429。
+    token_key = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+    await enforce_subject_rate_limit(
+        request, f"auth:refresh:token:{token_key}", "normal"
+    )
     try:
         tokens = await auth.rotate_refresh_token(token, context)
     except AUTH_ERRORS as error:
@@ -421,7 +418,7 @@ async def confirm_email(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> EmailVerificationResponse:
-    await _enforce_ip_rate_limit(request, "auth:email_confirm", "expensive")
+    await enforce_anonymous_ip_rate_limit(request, "auth:email_confirm:ip", "expensive")
     user = await confirm_email_verification(session, body.token)
     return EmailVerificationResponse(status="verified", email=user.email)
 

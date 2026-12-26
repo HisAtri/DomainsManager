@@ -276,6 +276,12 @@ GLOBAL_SETTINGS = (
         86_400,
         unit="秒",
     ),
+    boolean(
+        "anonymous_ip_rate_limit_enabled",
+        "操作频率限制",
+        "启用匿名接口 IP 限流（X-Real-IP）",
+        "默认关闭。开启后，登录、注册、人机验证、OAuth 与邮箱验证等匿名接口将仅依据反向代理写入的 X-Real-IP 请求头执行限流，防止随机撞库与伪造验证请求转发；开启前请先确认反向代理已覆写客户端传入的 X-Real-IP。",
+    ),
     integer(
         "check_interval_seconds",
         "域名监控",

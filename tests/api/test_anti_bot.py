@@ -242,6 +242,8 @@ async def test_turnstile_tokens_protect_all_four_operations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def siteverify(_client, _url: str, *, data: dict[str, str]):
+        # Turnstile remoteip 为可选参数，反代/CDN 下不应向验证服务传递不准确的直连 IP。
+        assert "remoteip" not in data
         action = data["response"].removeprefix("token-")
         return httpx.Response(200, json={"success": True, "action": action})
 
