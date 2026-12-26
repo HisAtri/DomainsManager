@@ -199,6 +199,15 @@ async def update_rule(
     try:
         existing = await notifications.get(current.user.id, rule_id)
         values = body.model_dump(exclude_unset=True)
+        for required_field in ("event_type", "channel", "enabled"):
+            if required_field in values and values[required_field] is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "validation_error",
+                        "message": f"{required_field} cannot be null",
+                    },
+                )
         event_type = values.get("event_type", existing.event_type)
         channel = values.get("channel", existing.channel)
         days_before = values.get("days_before", existing.days_before)

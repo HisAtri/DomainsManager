@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl, field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 EventType = Literal[
     "domain.expiration_warning",
@@ -31,6 +31,8 @@ def validate_webhook_name(value: str | None) -> str | None:
 
 
 class CreateNotificationRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     domain_id: UUID | None = None
     event_type: EventType
     days_before: int | None = Field(default=None, ge=0, le=365)
@@ -43,6 +45,8 @@ class CreateNotificationRuleRequest(BaseModel):
 
 
 class UpdateNotificationRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     domain_id: UUID | None = None
     event_type: EventType | None = None
     days_before: int | None = Field(default=None, ge=0, le=365)

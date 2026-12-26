@@ -157,3 +157,62 @@ async def test_notification_delivery_history_is_owner_scoped(tmp_path: Path) -> 
         assert response.json()[0]["response_status"] == "4**"
         assert "response_status_code" not in response.json()[0]
         assert "webhook_url" not in response.json()[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_notification_rule_rejects_extra_fields_and_null_required_fields(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "notifications-validation.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database),
+        jwt_secret_key="x",
+        refresh_token_pepper="y",
+    )
+    with TestClient(create_app(settings)) as client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={"username": "rule-guard", "password": "123456"},
+        )
+        headers = {
+            "Authorization": f"Bearer {registered.json()['tokens']['access_token']}"
+        }
+        assert (
+            client.post(
+                "/api/v1/notification-rules",
+                json={
+                    "event_type": "domain.status_changed",
+                    "channel": "email",
+                    "unknown_field": 1,
+                },
+                headers=headers,
+            ).status_code
+            == 422
+        )
+        created = client.post(
+            "/api/v1/notification-rules",
+            json={"event_type": "domain.status_changed", "channel": "email"},
+            headers=headers,
+        )
+        assert created.status_code == 201
+        rule_id = created.json()["id"]
+        for payload in (
+            {"enabled": None},
+            {"event_type": None},
+            {"channel": None},
+            {"unknown_field": 1},
+        ):
+            assert (
+                client.patch(
+                    f"/api/v1/notification-rules/{rule_id}",
+                    json=payload,
+                    headers=headers,
+                ).status_code
+                == 422
+            )
