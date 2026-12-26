@@ -33,7 +33,7 @@
 
 3. **提供默认关闭的匿名接口 IP 限流开关，仅信任 `X-Real-IP`**
    - 在数据库 `global_setting` 与 `RuntimePolicies` 中新增 `anonymous_ip_rate_limit_enabled`（默认 `false`），遵循 `.env` 最小化原则，不加入 `.env`。
-   - 仅当管理员在「系统设置 → 系统运行 → 操作频率限制」中显式开启时，登录、注册、令牌刷新、邮箱验证确认、人机挑战签发与 OAuth 入口会在进入业务逻辑及 Turnstile `siteverify` **之前**执行 IP 限流。
+   - 仅当管理员在「系统设置 → 安全设置 → 操作频率限制」中显式开启时，登录、注册、令牌刷新、邮箱验证确认、人机挑战签发与 OAuth 入口会在进入业务逻辑及 Turnstile `siteverify` **之前**执行 IP 限流。
    - IP 提取仅读取并规范化 `X-Real-IP` 请求头（`ipaddress.ip_address(...).compressed`），明确忽略 `X-Forwarded-For` 与 `request.client.host`。
    - 若开关已开启但请求缺失或携带非法 `X-Real-IP`，统一归入 `missing` 桶，防止通过省略或伪造非法头绕过限流。
 

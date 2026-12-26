@@ -12,10 +12,19 @@ type Draft = Record<string, unknown>;
 type SettingsSection = { title?: string; keys: readonly string[]; enabledKey?: string };
 type SettingsGroup = { id: string; title: string; description: string; icon: LucideIcon; sections: readonly SettingsSection[] };
 
+const RATE_LIMIT_SECTION_KEYS = [
+  "normal_rate_limit_attempts",
+  "normal_rate_limit_window_seconds",
+  "expensive_rate_limit_attempts",
+  "expensive_rate_limit_window_seconds",
+  "anonymous_ip_rate_limit_enabled",
+] as const;
+const RATE_LIMIT_SECTION_KEY_SET: ReadonlySet<string> = new Set(RATE_LIMIT_SECTION_KEYS);
+
 // 为系统设置二级导航分配语义化图标，与主侧边栏保持一致的扁平化图标语言。
 const SITE_GROUPS: readonly SettingsGroup[] = [
   { id: "site", title: "站点信息", description: "站点名称、Logo 与对外访问地址", icon: Globe, sections: [{ title: "基本信息", keys: ["site_name", "site_url", "site_logo", "site_favicon"] }] },
-  { id: "security", title: "安全设置", description: "登录与高风险操作的人机验证方式", icon: Shield, sections: [{ keys: ["anti_bot_mode"] }, { title: "图形验证码样式", keys: ["captcha_rotate", "captcha_offset", "captcha_warp", "pow_difficulty"] }, { title: "Cloudflare Turnstile", keys: ["turnstile_site_key", "turnstile_secret_key"] }] },
+  { id: "security", title: "安全设置", description: "人机验证与操作频率限制策略", icon: Shield, sections: [{ keys: ["anti_bot_mode"] }, { title: "图形验证码样式", keys: ["captcha_rotate", "captcha_offset", "captcha_warp", "pow_difficulty"] }, { title: "Cloudflare Turnstile", keys: ["turnstile_site_key", "turnstile_secret_key"] }, { title: "操作频率限制", keys: RATE_LIMIT_SECTION_KEYS }] },
   { id: "oauth", title: "第三方登录", description: "允许用户通过 GitHub 或 LinuxDo 账号登录。", icon: KeyRound, sections: [{ title: "GitHub OAuth App", enabledKey: "github_enabled", keys: ["github_client_id", "github_client_secret"] }, { title: "LinuxDo Connect", enabledKey: "linuxdo_enabled", keys: ["linuxdo_client_id", "linuxdo_client_secret"] }, { title: "登录授权时效", keys: ["oauth_attempt_ttl_seconds"] }] },
   { id: "footer", title: "页脚配置", description: "页脚展示的链接、版权与备案信息", icon: PanelBottom, sections: [{ title: "页脚内容", keys: ["footer_links", "footer_copyright"] }, { title: "备案信息", keys: ["icp_number", "police_record_number"] }] },
   { id: "inject", title: "代码注入", description: "向所有前台页面加入自定义样式、脚本与 HTML", icon: Code2, sections: [{ title: "样式与脚本", keys: ["custom_css", "custom_javascript"] }, { title: "HTML 注入", keys: ["head_html", "body_end_html"] }, { title: "网站统计", keys: ["analytics_code"] }] },
@@ -103,13 +112,13 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
   }, [onMessage]);
   useEffect(() => { load(); }, [load]);
   const runtimeGroup: SettingsGroup | null = useMemo(() => {
-    const runtimeSettings = settings.filter((item) => item.group !== "站点信息" && item.group !== "页面配置" && item.group !== "安全设置" && item.group !== "第三方登录" && item.group !== NOTIFICATION_GROUP);
+    const runtimeSettings = settings.filter((item) => item.group !== "站点信息" && item.group !== "页面配置" && item.group !== "安全设置" && item.group !== "操作频率限制" && item.group !== "第三方登录" && item.group !== NOTIFICATION_GROUP);
     if (!runtimeSettings.length) return null;
     const names = Array.from(new Set(runtimeSettings.map((item) => item.group)));
     return {
       id: "runtime",
       title: "系统运行",
-      description: "账户注册、操作频率、域名自动检查与后台处理参数",
+      description: "账户注册、域名自动检查与后台处理参数",
       icon: Cpu,
       sections: names.map((name) => ({ title: name, keys: runtimeSettings.filter((item) => item.group === name).map((item) => item.key) })),
     };
@@ -131,7 +140,7 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
   const groups: readonly SettingsGroup[] = [...SITE_GROUPS, ...(runtimeGroup ? [runtimeGroup] : []), ...(notificationGroup ? [notificationGroup] : [])];
   const activeGroup = groups.find((group) => group.id === activeId) ?? groups[0];
   const antiBotMode = String(draft.anti_bot_mode ?? "disabled");
-  const sections = (activeGroup?.sections ?? []).map((section) => ({ title: section.title, enabledKey: section.enabledKey, settings: section.keys.map((key) => settings.find((item) => item.key === key)).filter((item): item is GlobalSetting => Boolean(item)).filter((setting) => activeGroup?.id !== "security" || setting.key === "anti_bot_mode" || (antiBotMode === "image_captcha" && ["captcha_rotate", "captcha_offset", "captcha_warp", "pow_difficulty"].includes(setting.key)) || (antiBotMode === "turnstile" && ["turnstile_site_key", "turnstile_secret_key"].includes(setting.key))) })).filter((section) => section.settings.length);
+  const sections = (activeGroup?.sections ?? []).map((section) => ({ title: section.title, enabledKey: section.enabledKey, settings: section.keys.map((key) => settings.find((item) => item.key === key)).filter((item): item is GlobalSetting => Boolean(item)).filter((setting) => activeGroup?.id !== "security" || setting.key === "anti_bot_mode" || RATE_LIMIT_SECTION_KEY_SET.has(setting.key) || (antiBotMode === "image_captcha" && ["captcha_rotate", "captcha_offset", "captcha_warp", "pow_difficulty"].includes(setting.key)) || (antiBotMode === "turnstile" && ["turnstile_site_key", "turnstile_secret_key"].includes(setting.key))) })).filter((section) => section.settings.length);
   const dirtySettings = settings.filter((item) => !same(draft[item.key], displayValue(item)));
   const dirty = dirtySettings.length > 0;
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
