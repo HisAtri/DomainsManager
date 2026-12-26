@@ -198,6 +198,18 @@ class SqlAlchemyTaskRepository:
         row = result.one_or_none()
         return self._task_record(*row) if row is not None else None
 
+    async def get_any(self, task_id: UUID) -> RefreshTaskRecord | None:
+        """供管理端按任务 ID 跨用户查询刷新任务状态。"""
+        result = await self._session.execute(
+            select(DomainRefreshTask, ManagedDomain.name_ascii)
+            .join(
+                ManagedDomain, ManagedDomain.id == DomainRefreshTask.managed_domain_id
+            )
+            .where(DomainRefreshTask.id == task_id)
+        )
+        row = result.one_or_none()
+        return self._task_record(*row) if row is not None else None
+
     async def list(
         self, user_id: UUID, page: int, page_size: int, status: str | None
     ) -> TaskPage:

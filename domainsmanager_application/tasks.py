@@ -184,6 +184,13 @@ class RefreshTaskService:
             raise TaskNotFoundError("task was not found")
         return task
 
+    async def get_as_admin(self, task_id: UUID) -> RefreshTaskRecord:
+        async with self._unit_of_work() as uow:
+            task = await uow.tasks.get_any(task_id)
+        if task is None:
+            raise TaskNotFoundError("task was not found")
+        return task
+
     async def list(
         self, user_id: UUID, *, page: int, page_size: int, status: str | None
     ) -> TaskPage:

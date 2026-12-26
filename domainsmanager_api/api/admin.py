@@ -67,7 +67,11 @@ from domainsmanager_api.schemas.tasks import (
     TaskResultResponse,
 )
 from domainsmanager_application.domains import DomainError
-from domainsmanager_application.tasks import IdempotencyConflictError, TaskError
+from domainsmanager_application.tasks import (
+    IdempotencyConflictError,
+    TaskError,
+    TaskNotFoundError,
+)
 from domainsmanager_persistence.models import (
     AppUser,
     AuthRefreshToken,
@@ -1562,5 +1566,25 @@ async def refresh_domain_as_admin(
             status_code=422,
             detail={"code": error.code, "message": str(error)},
         ) from error
-    response.headers["Location"] = str(request.url_for("getTask", task_id=task.id))
+    # 管理端触发跨用户刷新后，Location 必须指向管理员可读的任务详情端点而非用户态 /tasks/{id}。
+    response.headers["Location"] = str(
+        request.url_for("getTaskAsAdmin", task_id=task.id)
+    )
     return task_response(task)
+
+
+@router.get(
+    "/tasks/{task_id}",
+    response_model=RefreshTaskResponse,
+    operation_id="getTaskAsAdmin",
+    name="getTaskAsAdmin",
+)
+async def get_task_as_admin(
+    task_id: UUID,
+    _: AdminUserDependency,
+    tasks: TaskServiceDependency,
+) -> RefreshTaskResponse:
+    try:
+        return task_response(await tasks.get_as_admin(task_id))
+    except TaskNotFoundError:
+        not_found()

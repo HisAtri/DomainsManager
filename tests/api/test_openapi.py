@@ -163,6 +163,7 @@ def test_implemented_admin_operations_match_contract() -> None:
         ("/api/v1/admin/domains/{domain_id}", "patch", "updateDomainAsAdmin"),
         ("/api/v1/admin/domains/{domain_id}", "delete", "deleteDomainAsAdmin"),
         ("/api/v1/admin/domains/{domain_id}/refresh", "post", "refreshDomainAsAdmin"),
+        ("/api/v1/admin/tasks/{task_id}", "get", "getTaskAsAdmin"),
         ("/api/v1/admin/domain-checks", "get", "listDomainChecksAsAdmin"),
         ("/api/v1/admin/operations/metrics", "get", "getOperationalMetrics"),
         (

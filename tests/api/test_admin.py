@@ -528,3 +528,20 @@ async def test_admin_domain_patch_validates_if_match_empty_body_and_null_monitor
         )
         assert ok.status_code == 200
         assert ok.headers["ETag"] == '"2"'
+
+        refreshed = client.post(
+            f"/api/v1/admin/domains/{domain_id}/refresh",
+            headers={**admin, "Idempotency-Key": "admin-refresh-001"},
+        )
+        assert refreshed.status_code == 202
+        location = refreshed.headers["Location"]
+        assert "/api/v1/admin/tasks/" in location
+        task_id = refreshed.json()["id"]
+        assert (
+            client.get(f"/api/v1/admin/tasks/{task_id}", headers=admin).status_code
+            == 200
+        )
+        assert (
+            client.get(f"/api/v1/admin/tasks/{task_id}", headers=owner).status_code
+            == 403
+        )
