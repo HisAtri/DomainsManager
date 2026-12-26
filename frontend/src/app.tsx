@@ -88,9 +88,35 @@ type FlashTone = "success" | "error" | "info";
 type FlashState = { message: string; tone: FlashTone };
 type Notify = (message: string, tone: FlashTone) => void;
 
-const hashPath = () => (location.hash.replace(/^#\/?/, "").split("?")[0] as Route) || "dashboard";
+const VALID_ROUTES: ReadonlySet<Route> = new Set<Route>([
+  "dashboard",
+  "onboarding",
+  "domains",
+  "tasks",
+  "notifications",
+  "settings",
+  "admin-users",
+  "admin-domains",
+  "admin-checks",
+  "admin-operations",
+  "admin-audit",
+  "admin-settings",
+]);
+const ADMIN_ROUTES: ReadonlySet<Route> = new Set<Route>([
+  "admin-users",
+  "admin-domains",
+  "admin-checks",
+  "admin-operations",
+  "admin-audit",
+  "admin-settings",
+]);
+
+const hashPath = () => location.hash.replace(/^#\/?/, "").split("?")[0] || "dashboard";
 const hashQuery = () => new URLSearchParams(location.hash.slice(1).split("?")[1] || "");
-const routeFromHash = (): Route => hashPath();
+const routeFromHash = (): Route => {
+  const path = hashPath() as Route;
+  return VALID_ROUTES.has(path) ? path : "dashboard";
+};
 const writeHash = (value: Route, params?: RouteParams) => {
   const query = new URLSearchParams();
   Object.entries(params || {}).forEach(([key, item]) => {
@@ -104,10 +130,35 @@ const initialTheme = (): Theme => (localStorage.getItem("domainsmanager-theme") 
 const initialThemeValue = initialTheme();
 document.documentElement.dataset.theme = initialThemeValue;
 
+let activeTimeZone: string | undefined;
+function setActiveTimeZone(value: string | null | undefined) {
+  if (!value) {
+    activeTimeZone = undefined;
+    return;
+  }
+  try {
+    new Intl.DateTimeFormat("zh-CN", { timeZone: value });
+    activeTimeZone = value;
+  } catch {
+    activeTimeZone = undefined;
+  }
+}
+
 const date = (value: string | null) =>
-  value ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
+  value
+    ? new Intl.DateTimeFormat("zh-CN", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        ...(activeTimeZone ? { timeZone: activeTimeZone } : {}),
+      }).format(new Date(value))
+    : "—";
 const calendarDate = (value: string | null) =>
-  value ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" }).format(new Date(value)) : "—";
+  value
+    ? new Intl.DateTimeFormat("zh-CN", {
+        dateStyle: "medium",
+        ...(activeTimeZone ? { timeZone: activeTimeZone } : {}),
+      }).format(new Date(value))
+    : "—";
 const daysUntil = (value: string | null) => {
   if (!value) return null;
   const today = new Date();
@@ -480,20 +531,39 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(initialThemeValue);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [pendingRoute, setPendingRoute] = useState<Route | null>(null);
+  const [, setTimeZoneVersion] = useState(0);
 
   const notify = useCallback<Notify>((message, tone) => {
     setFlash({ message, tone });
   }, []);
 
+  const applyTimeZone = useCallback((value?: string | null) => {
+    const previous = activeTimeZone;
+    setActiveTimeZone(value);
+    if (previous !== activeTimeZone) setTimeZoneVersion((version) => version + 1);
+  }, []);
+
   useEffect(() => {
     api.setOnUnauthorized(() => {
       setUser(null);
+      applyTimeZone(null);
       setSettingsDirty(false);
       setPendingRoute(null);
       notify("登录已失效，请重新登录。", "error");
     });
     return () => api.setOnUnauthorized(null);
-  }, [notify]);
+  }, [notify, applyTimeZone]);
+
+  useEffect(() => {
+    if (!user) {
+      applyTimeZone(null);
+      return;
+    }
+    api
+      .settings()
+      .then((loaded) => applyTimeZone(loaded.timezone))
+      .catch(() => undefined);
+  }, [user, applyTimeZone]);
 
   useEffect(() => {
     // 邮箱验证页为匿名一次性落地页，跳过会话恢复以避免触发无关的 401 刷新与失效提示。
@@ -535,15 +605,28 @@ export function App() {
 
   useEffect(() => {
     const guardHashNavigation = () => {
+      const rawPath = hashPath();
       const next = routeFromHash();
+      if (!VALID_ROUTES.has(rawPath as Route)) {
+        history.replaceState(null, "", "#dashboard");
+        setRouteState("dashboard");
+        return;
+      }
+      if (user && ADMIN_ROUTES.has(next) && user.role !== "admin") {
+        history.replaceState(null, "", "#dashboard");
+        setRouteState("dashboard");
+        notify("您没有访问该管理页面的权限。", "error");
+        return;
+      }
       if (!settingsDirty || route !== "admin-settings" || next === route) return;
       history.replaceState(null, "", "#admin-settings");
       setRouteState("admin-settings");
       setPendingRoute(next);
     };
+    guardHashNavigation();
     addEventListener("hashchange", guardHashNavigation);
     return () => removeEventListener("hashchange", guardHashNavigation);
-  }, [route, settingsDirty, setRouteState]);
+  }, [route, settingsDirty, setRouteState, user, notify]);
 
   const toggleTheme = () => setTheme((current) => (current === "light" ? "dark" : "light"));
 
@@ -582,6 +665,7 @@ export function App() {
     api.logout().finally(() => {
       setMobileNavOpen(false);
       setUser(null);
+      applyTimeZone(null);
       location.hash = "dashboard";
     });
 
@@ -650,7 +734,14 @@ export function App() {
           {route === "domains" && <Domains onMessage={notify} />}
           {route === "tasks" && <Tasks />}
           {route === "notifications" && <NotificationsPage onMessage={notify} />}
-          {route === "settings" && <SettingsPage user={user} onUser={setUser} onMessage={notify} />}
+          {route === "settings" && (
+            <SettingsPage
+              user={user}
+              onUser={setUser}
+              onTimeZoneChange={applyTimeZone}
+              onMessage={notify}
+            />
+          )}
           {route === "admin-users" && user.role === "admin" && <AdminUsers onMessage={notify} />}
           {route === "admin-domains" && user.role === "admin" && <AdminDomains onMessage={notify} />}
           {route === "admin-checks" && user.role === "admin" && <AdminChecks onMessage={notify} />}
@@ -1225,6 +1316,7 @@ function Domains({ onMessage }: { onMessage: Notify }) {
   const [warningDays, setWarningDays] = useState(30);
   const [selected, setSelected] = useState<Domain | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const seqRef = useRef(0);
 
   useEffect(() => {
     api
@@ -1250,21 +1342,24 @@ function Domains({ onMessage }: { onMessage: Notify }) {
     writeHash("domains", { monitor: nextMonitor, lifecycle: nextLifecycle });
   };
 
-  const load = useCallback(
-    () =>
-      api
-        .domains({
-          query: query || undefined,
-          monitor_enabled: monitor === "" ? undefined : monitor === "true",
-          lifecycle: lifecycle || undefined,
-          page,
-          page_size: 20,
-          sort,
-        })
-        .then(setData)
-        .catch((e) => onMessage(errorText(e), "error")),
-    [query, monitor, lifecycle, sort, page, onMessage],
-  );
+  const load = useCallback(() => {
+    const seq = ++seqRef.current;
+    return api
+      .domains({
+        query: query || undefined,
+        monitor_enabled: monitor === "" ? undefined : monitor === "true",
+        lifecycle: lifecycle || undefined,
+        page,
+        page_size: 20,
+        sort,
+      })
+      .then((result) => {
+        if (seq === seqRef.current) setData(result);
+      })
+      .catch((e) => {
+        if (seq === seqRef.current) onMessage(errorText(e), "error");
+      });
+  }, [query, monitor, lifecycle, sort, page, onMessage]);
 
   useEffect(() => {
     const timer = setTimeout(load, 180);
@@ -2082,10 +2177,24 @@ function NotificationsPage({ onMessage }: { onMessage: Notify }) {
 
   useEffect(() => {
     loadRules();
-    api
-      .domains({ page_size: 100, sort: "name" })
-      .then((page) => setDomains(page.items))
-      .catch((error) => onMessage(errorText(error), "error"));
+    // 分页拉取全部有效域名，避免域名超过 100 条时规则与发送记录缺少域名名称。
+    let cancelled = false;
+    (async () => {
+      try {
+        const all: Domain[] = [];
+        for (let pageNum = 1; pageNum <= 20; pageNum += 1) {
+          const result = await api.domains({ page: pageNum, page_size: 100, sort: "name" });
+          all.push(...result.items);
+          if (all.length >= result.total || !result.items.length) break;
+        }
+        if (!cancelled) setDomains(all);
+      } catch (error) {
+        if (!cancelled) onMessage(errorText(error), "error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [loadRules, onMessage]);
 
   useEffect(() => {
@@ -2157,10 +2266,11 @@ function NotificationsPage({ onMessage }: { onMessage: Notify }) {
           onDelete={removeRule}
         />
       ) : (
-        <NotificationDeliveries deliveries={deliveries} />
+        <NotificationDeliveries deliveries={deliveries} domains={domains} />
       )}
       <NotificationRuleDialog
         open={open}
+        domains={domains}
         onOpenChange={setOpen}
         onCreated={() => {
           setOpen(false);
@@ -2269,7 +2379,14 @@ function NotificationRules({
   );
 }
 
-function NotificationDeliveries({ deliveries }: { deliveries: NotificationDelivery[] | null }) {
+function NotificationDeliveries({
+  deliveries,
+  domains,
+}: {
+  deliveries: NotificationDelivery[] | null;
+  domains: Domain[];
+}) {
+  const domainNames = new Map(domains.map((domain) => [domain.id, domain.identity.unicode_name]));
   return (
     <section className="panel notification-panel">
       {!deliveries ? (
@@ -2282,6 +2399,7 @@ function NotificationDeliveries({ deliveries }: { deliveries: NotificationDelive
             <thead>
               <tr>
                 <th>状态</th>
+                <th>域名</th>
                 <th>事件</th>
                 <th>通道</th>
                 <th>重试次数</th>
@@ -2299,6 +2417,7 @@ function NotificationDeliveries({ deliveries }: { deliveries: NotificationDelive
                     <td>
                       <NotificationStatus status={delivery.status} />
                     </td>
+                    <td>{domainNames.get(delivery.domain_id) || "已删除域名"}</td>
                     <td>{notificationEventLabel(delivery.event_type)}</td>
                     <td>{delivery.channel === "email" ? "邮件" : "Webhook"}</td>
                     <td>{delivery.attempt_count}</td>
@@ -2507,18 +2626,19 @@ function EditNotificationRuleDialog({
 
 function NotificationRuleDialog({
   open,
+  domains,
   onOpenChange,
   onCreated,
   onMessage,
 }: {
   open: boolean;
+  domains: Domain[];
   onOpenChange: (value: boolean) => void;
   onCreated: () => void;
   onMessage: Notify;
 }) {
   const [scope, setScope] = useState<"all" | "domain">("all");
   const [domainId, setDomainId] = useState("");
-  const [domains, setDomains] = useState<Domain[]>([]);
   const [eventType, setEventType] = useState<NotificationRule["event_type"]>("domain.expiration_warning");
   const [daysBefore, setDaysBefore] = useState("30");
   const [channel, setChannel] = useState<NotificationRule["channel"]>("email");
@@ -2537,14 +2657,8 @@ function NotificationRuleDialog({
       setWebhookUrl("");
       setWebhookName("");
       setError(null);
-      return;
     }
-    if (domains.length) return;
-    api
-      .domains({ page_size: 100, sort: "name" })
-      .then((page) => setDomains(page.items))
-      .catch((requestError) => onMessage(errorText(requestError), "error"));
-  }, [open, domains.length, onMessage]);
+  }, [open]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2839,10 +2953,12 @@ function Tasks() {
 function SettingsPage({
   user,
   onUser,
+  onTimeZoneChange,
   onMessage,
 }: {
   user: User;
   onUser: (user: User) => void;
+  onTimeZoneChange: (timezone: string) => void;
   onMessage: Notify;
 }) {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -2913,6 +3029,7 @@ function SettingsPage({
       });
       setSettings(updated);
       setWarningDaysInput(updated.expiration_warning_days.join(", "));
+      onTimeZoneChange(updated.timezone);
       onMessage("域名默认值已保存", "success");
     } catch (error) {
       onMessage(errorText(error), "error");
@@ -3232,15 +3349,19 @@ function AdminUsers({ onMessage }: { onMessage: Notify }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<AdminUser | null>(null);
+  const seqRef = useRef(0);
 
-  const load = useCallback(
-    () =>
-      api
-        .adminUsers({ query: query || undefined, page, page_size: 20, sort: "username" })
-        .then(setData)
-        .catch((error) => onMessage(errorText(error), "error")),
-    [query, page, onMessage],
-  );
+  const load = useCallback(() => {
+    const seq = ++seqRef.current;
+    return api
+      .adminUsers({ query: query || undefined, page, page_size: 20, sort: "username" })
+      .then((result) => {
+        if (seq === seqRef.current) setData(result);
+      })
+      .catch((error) => {
+        if (seq === seqRef.current) onMessage(errorText(error), "error");
+      });
+  }, [query, page, onMessage]);
 
   useEffect(() => {
     const id = setTimeout(load, 180);
@@ -3488,26 +3609,29 @@ function AdminChecks({ onMessage }: { onMessage: Notify }) {
   const [checkedTo, setCheckedTo] = useState("");
   const [selected, setSelected] = useState<AdminDomain | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
-  const load = useCallback(
-    () =>
-      api
-        .adminChecks({
-          page,
-          page_size: 20,
-          outcome: outcome || undefined,
-          domain_query: domainQuery.trim() || undefined,
-          username: username.trim() || undefined,
-          checked_from: checkedFrom ? localDateBoundary(checkedFrom, false) : undefined,
-          checked_to: checkedTo ? localDateBoundary(checkedTo, true) : undefined,
-        })
-        .then((result) => {
-          setData(result);
-          setError(null);
-        })
-        .catch((requestError) => setError(errorText(requestError))),
-    [page, outcome, domainQuery, username, checkedFrom, checkedTo],
-  );
+  const load = useCallback(() => {
+    const seq = ++seqRef.current;
+    return api
+      .adminChecks({
+        page,
+        page_size: 20,
+        outcome: outcome || undefined,
+        domain_query: domainQuery.trim() || undefined,
+        username: username.trim() || undefined,
+        checked_from: checkedFrom ? localDateBoundary(checkedFrom, false) : undefined,
+        checked_to: checkedTo ? localDateBoundary(checkedTo, true) : undefined,
+      })
+      .then((result) => {
+        if (seq !== seqRef.current) return;
+        setData(result);
+        setError(null);
+      })
+      .catch((requestError) => {
+        if (seq === seqRef.current) setError(errorText(requestError));
+      });
+  }, [page, outcome, domainQuery, username, checkedFrom, checkedTo]);
 
   useEffect(() => {
     const id = setTimeout(load, 180);
@@ -3828,25 +3952,28 @@ function AdminAuditEvents() {
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
-  const load = useCallback(
-    () =>
-      api
-        .securityAuditEvents({
-          page,
-          page_size: 20,
-          event_type: eventType || undefined,
-          actor_username: actorUsername.trim() || undefined,
-          occurred_from: from ? localDateBoundary(from, false) : undefined,
-          occurred_to: to ? localDateBoundary(to, true) : undefined,
-        })
-        .then((result) => {
-          setData(result);
-          setError(null);
-        })
-        .catch((requestError) => setError(errorText(requestError))),
-    [page, eventType, actorUsername, from, to],
-  );
+  const load = useCallback(() => {
+    const seq = ++seqRef.current;
+    return api
+      .securityAuditEvents({
+        page,
+        page_size: 20,
+        event_type: eventType || undefined,
+        actor_username: actorUsername.trim() || undefined,
+        occurred_from: from ? localDateBoundary(from, false) : undefined,
+        occurred_to: to ? localDateBoundary(to, true) : undefined,
+      })
+      .then((result) => {
+        if (seq !== seqRef.current) return;
+        setData(result);
+        setError(null);
+      })
+      .catch((requestError) => {
+        if (seq === seqRef.current) setError(errorText(requestError));
+      });
+  }, [page, eventType, actorUsername, from, to]);
 
   useEffect(() => {
     const id = setTimeout(load, 180);
@@ -4245,18 +4372,21 @@ function AdminDomains({ onMessage }: { onMessage: Notify }) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<AdminDomain | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
 
-  const load = useCallback(
-    () =>
-      api
-        .adminDomains({ query: query || undefined, deleted, sort, page, page_size: 20 })
-        .then((result) => {
-          setData(result);
-          setError(null);
-        })
-        .catch((requestError) => setError(errorText(requestError))),
-    [query, deleted, sort, page],
-  );
+  const load = useCallback(() => {
+    const seq = ++seqRef.current;
+    return api
+      .adminDomains({ query: query || undefined, deleted, sort, page, page_size: 20 })
+      .then((result) => {
+        if (seq !== seqRef.current) return;
+        setData(result);
+        setError(null);
+      })
+      .catch((requestError) => {
+        if (seq === seqRef.current) setError(errorText(requestError));
+      });
+  }, [query, deleted, sort, page]);
 
   useEffect(() => {
     const id = setTimeout(load, 180);
