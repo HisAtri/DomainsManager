@@ -535,3 +535,47 @@ def test_concurrent_unlinks_keep_a_login_method(client):
         assert len(await oauth.accounts(current.user.id)) == 1
 
     client.portal.call(race)
+
+
+def test_unlink_resolves_configuration_without_mutating_singleton(client):
+    headers, _ = login(client)
+    assert (
+        "oauth=linked"
+        in complete(client, begin(client, "linuxdo", headers), "linuxdo").headers[
+            "location"
+        ]
+    )
+    oauth = client.app.state.resources.oauth
+    initial_providers = dict(oauth.providers)
+    initial_base_url = oauth.base_url
+    initial_ttl = oauth.ttl
+
+    async def dynamic_loader():
+        await asyncio.sleep(0)
+        # 模拟 linuxdo 已被关闭：unlink(github) 即使未提前调用 load_configuration 也应拒绝解绑。
+        return {"github": initial_providers["github"]}, "https://changed.example", 123
+
+    oauth.configuration_loader = dynamic_loader
+
+    async def exercise():
+        from domainsmanager_application.oauth import OAuthError
+        from domainsmanager_application.services import AuthContext
+
+        current = await oauth.auth.authenticate_access_token(
+            headers["Authorization"].split()[1]
+        )
+        with pytest.raises(OAuthError, match="Set a password"):
+            await oauth.unlink("github", current, AuthContext())
+        # 确认单例属性未被并发加载过程覆写。
+        assert set(oauth.providers) == set(initial_providers)
+        assert oauth.base_url == initial_base_url
+        assert oauth.ttl == initial_ttl
+
+        # 并发 resolve_configuration 各自拿到独立快照。
+        snapshots = await asyncio.gather(
+            oauth.resolve_configuration(), oauth.resolve_configuration()
+        )
+        assert all(snap.base_url == "https://changed.example" for snap in snapshots)
+        assert all(snap.ttl == 123 for snap in snapshots)
+
+    client.portal.call(exercise)

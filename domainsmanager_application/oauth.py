@@ -102,6 +102,15 @@ def digest(value: str) -> str:
     return sha256(value.encode()).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class OAuthRuntimeConfig:
+    """单次请求使用的不可变 OAuth 运行时配置快照，避免并发请求互相覆盖单例字段。"""
+
+    providers: dict[str, OAuthProvider]
+    base_url: str
+    ttl: int
+
+
 class OAuthService:
     def __init__(
         self,
@@ -119,19 +128,38 @@ class OAuthService:
         self.api_prefix, self.ttl, self.clock = api_prefix, ttl_seconds, clock
         self.configuration_loader = configuration_loader
 
-    async def load_configuration(self) -> None:
+    async def resolve_configuration(self) -> OAuthRuntimeConfig:
         if self.configuration_loader is not None:
-            self.providers, self.base_url, self.ttl = await self.configuration_loader()
+            providers, base_url, ttl = await self.configuration_loader()
+            return OAuthRuntimeConfig(
+                providers=dict(providers),
+                base_url=(base_url or "").rstrip("/"),
+                ttl=ttl,
+            )
+        return OAuthRuntimeConfig(
+            providers=dict(self.providers),
+            base_url=self.base_url,
+            ttl=self.ttl,
+        )
 
-    def provider(self, key: str) -> OAuthProvider:
-        if key not in self.providers:
+    async def load_configuration(self) -> OAuthRuntimeConfig:
+        return await self.resolve_configuration()
+
+    def provider(
+        self, key: str, config: OAuthRuntimeConfig | None = None
+    ) -> OAuthProvider:
+        providers = config.providers if config is not None else self.providers
+        if key not in providers:
             raise OAuthError(
                 "oauth_provider_not_found", "OAuth provider is not configured", 404
             )
-        return self.providers[key]
+        return providers[key]
 
-    def callback_url(self, provider: str) -> str:
-        return f"{self.base_url}{self.api_prefix}/auth/oauth2/{provider}/callback"
+    def callback_url(
+        self, provider: str, config: OAuthRuntimeConfig | None = None
+    ) -> str:
+        base_url = config.base_url if config is not None else self.base_url
+        return f"{base_url}{self.api_prefix}/auth/oauth2/{provider}/callback"
 
     def require_recent(self, current: AuthenticatedUser) -> None:
         if self.clock() - current.session.created_at > timedelta(minutes=10):
@@ -142,11 +170,15 @@ class OAuthService:
             )
 
     async def begin(
-        self, key: str, current: AuthenticatedUser | None = None
+        self,
+        key: str,
+        current: AuthenticatedUser | None = None,
+        *,
+        config: OAuthRuntimeConfig | None = None,
     ) -> tuple[str, str, str]:
-        await self.load_configuration()
-        provider = self.provider(key)
-        if not self.base_url:
+        resolved = config or await self.resolve_configuration()
+        provider = self.provider(key, resolved)
+        if not resolved.base_url:
             raise OAuthError("oauth_config_invalid", "Site URL is not configured", 503)
         if current:
             self.require_recent(current)
@@ -171,14 +203,16 @@ class OAuthService:
             "settings" if current else "dashboard",
             verifier.encode() if verifier else None,
             now,
-            now + timedelta(seconds=self.ttl),
+            now + timedelta(seconds=resolved.ttl),
         )
         async with self.uow() as uow:
             await uow.oauth.cleanup(now)
             await uow.oauth.add_attempt(attempt)
             await uow.commit()
         return (
-            provider.authorization_url(state, self.callback_url(key), challenge),
+            provider.authorization_url(
+                state, self.callback_url(key, resolved), challenge
+            ),
             state,
             browser,
         )
@@ -192,9 +226,11 @@ class OAuthService:
         error: str | None,
         refresh_cookie: str | None,
         context: AuthContext,
+        *,
+        config: OAuthRuntimeConfig | None = None,
     ) -> tuple[AuthenticationResult | None, str]:
-        await self.load_configuration()
-        provider = self.provider(key)
+        resolved = config or await self.resolve_configuration()
+        provider = self.provider(key, resolved)
         async with self.uow() as uow:
             # 原子消费并在联网前提交：并发回调只允许一次交换授权码，网络期间不持有数据库锁。
             attempt = await uow.oauth.consume_attempt(
@@ -214,7 +250,9 @@ class OAuthService:
                 refresh_cookie or "", attempt.session_id
             )
         verifier = attempt.code_verifier.decode() if attempt.code_verifier else None
-        external = await provider.fetch_identity(code, self.callback_url(key), verifier)
+        external = await provider.fetch_identity(
+            code, self.callback_url(key, resolved), verifier
+        )
         if (
             external.provider_key != key
             or not external.subject
@@ -441,9 +479,16 @@ class OAuthService:
         return user
 
     async def unlink(
-        self, key: str, current: AuthenticatedUser, context: AuthContext
+        self,
+        key: str,
+        current: AuthenticatedUser,
+        context: AuthContext,
+        *,
+        config: OAuthRuntimeConfig | None = None,
     ) -> None:
         self.require_recent(current)
+        # 在方法内部主动解析配置快照，防止直接调用 unlink 时依赖陈旧的 self.providers。
+        resolved = config or await self.resolve_configuration()
         async with self.uow() as uow:
             await uow.oauth.lock_user(current.user.id)
             user = await self._validate_mutation(uow, current)
@@ -456,7 +501,7 @@ class OAuthService:
                     "oauth_identity_not_found", "Identity is not linked", 404
                 )
             if not user.password_auth_enabled and not any(
-                item.provider_key != key and item.provider_key in self.providers
+                item.provider_key != key and item.provider_key in resolved.providers
                 for item in identities
             ):
                 raise OAuthError(

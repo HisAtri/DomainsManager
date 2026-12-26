@@ -74,11 +74,12 @@ def cookie_name(state: str) -> str:
     return "domainsmanager_oauth_" + digest(state)[:24]
 
 
-def cookie_options(request: Request) -> dict:
+def cookie_options(request: Request, *, base_url: str | None = None) -> dict:
     settings = request.app.state.settings
+    effective_base_url = base_url if base_url is not None else service(request).base_url
     return {
         "httponly": True,
-        "secure": service(request).base_url.startswith("https://"),
+        "secure": effective_base_url.startswith("https://"),
         "samesite": "lax",
         "path": f"{settings.api_prefix}/auth/oauth2",
     }
@@ -104,11 +105,10 @@ async def limit(request: Request) -> None:
     operation_id="getOAuth2Availability",
 )
 async def availability(request: Request) -> OAuth2AvailabilityResponse:
-    oauth = service(request)
-    await oauth.load_configuration()
+    config = await service(request).resolve_configuration()
     return OAuth2AvailabilityResponse(
-        github="github" in oauth.providers and bool(oauth.base_url),
-        linuxdo="linuxdo" in oauth.providers and bool(oauth.base_url),
+        github="github" in config.providers and bool(config.base_url),
+        linuxdo="linuxdo" in config.providers and bool(config.base_url),
     )
 
 
@@ -158,16 +158,18 @@ async def set_initial_username(
 
 async def authorize(provider: str, request: Request) -> Response:
     await limit(request)
+    oauth = service(request)
+    config = await oauth.resolve_configuration()
     try:
-        url, state, browser = await service(request).begin(provider)
+        url, state, browser = await oauth.begin(provider, config=config)
     except OAuthError as error:
         oauth_http_error(error)
     response = RedirectResponse(url, status_code=302)
     response.set_cookie(
         cookie_name(state),
         browser,
-        max_age=service(request).ttl,
-        **cookie_options(request),
+        max_age=config.ttl,
+        **cookie_options(request, base_url=config.base_url),
     )
     no_store(response)
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -178,15 +180,17 @@ async def link(
     provider: str, request: Request, response: Response, current: CurrentUserDependency
 ) -> AuthorizationResponse:
     await limit(request)
+    oauth = service(request)
+    config = await oauth.resolve_configuration()
     try:
-        url, state, browser = await service(request).begin(provider, current)
+        url, state, browser = await oauth.begin(provider, current, config=config)
     except OAuthError as error:
         oauth_http_error(error)
     response.set_cookie(
         cookie_name(state),
         browser,
-        max_age=service(request).ttl,
-        **cookie_options(request),
+        max_age=config.ttl,
+        **cookie_options(request, base_url=config.base_url),
     )
     no_store(response)
     return AuthorizationResponse(authorization_url=url)
@@ -202,7 +206,7 @@ async def callback(
 ) -> Response:
     await limit(request)
     oauth = service(request)
-    await oauth.load_configuration()
+    config = await oauth.resolve_configuration()
     result = None
     try:
         result, target = await oauth.complete(
@@ -213,6 +217,7 @@ async def callback(
             error,
             request.cookies.get(request.app.state.settings.refresh_cookie_name),
             context,
+            config=config,
         )
         fragment = (
             target + "?" + urlencode({"oauth": "success" if result else "linked"})
@@ -224,8 +229,10 @@ async def callback(
         InvalidTokenError,
     ) as problem:
         fragment = "dashboard?" + urlencode({"oauth_error": problem.code})
-    response = RedirectResponse(oauth.base_url + "/#" + fragment, status_code=303)
-    response.delete_cookie(cookie_name(state), **cookie_options(request))
+    response = RedirectResponse(config.base_url + "/#" + fragment, status_code=303)
+    response.delete_cookie(
+        cookie_name(state), **cookie_options(request, base_url=config.base_url)
+    )
     if result:
         set_refresh_cookie(response, result.tokens.refresh_token, request)
     no_store(response)
@@ -239,7 +246,6 @@ async def unlink(
     current: CurrentUserDependency,
     context: AuthContextDependency,
 ) -> None:
-    await service(request).load_configuration()
     try:
         await service(request).unlink(provider, current, context)
     except OAuthError as error:
