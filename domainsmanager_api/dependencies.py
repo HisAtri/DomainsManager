@@ -109,6 +109,7 @@ async def get_current_user(
         in {"createDomain", "refreshDomain", "refreshDomainAsAdmin"}
         else "normal"
     )
+    await request.app.state.resources.ensure_fresh_policies()
     allowed, retry_after = await request.app.state.resources.rate_limiter.consume(
         str(current.user.id), policy
     )

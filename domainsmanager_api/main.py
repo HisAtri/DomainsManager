@@ -29,6 +29,7 @@ def create_app(
     settings: Settings | None = None,
     *,
     resource_factory: ResourceFactory = create_resources,
+    manage_resources: bool = True,
 ) -> FastAPI:
     effective_settings = settings or get_settings()
 
@@ -66,7 +67,8 @@ def create_app(
                     )
             yield
         finally:
-            await resources.close()
+            if manage_resources:
+                await resources.close()
 
     app = FastAPI(
         title=effective_settings.app_name,

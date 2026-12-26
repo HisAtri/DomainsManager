@@ -99,3 +99,50 @@ async def test_server_shutdown_cancels_unresponsive_background_component(
     )
 
     assert cancelled is True
+
+
+@pytest.mark.asyncio
+async def test_complete_server_creates_and_closes_one_shared_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import domainsmanager_api.server as server_module
+    from domainsmanager_api.resources import Resources, create_resources
+
+    database_path = tmp_path / "server-shared.db"
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database_path),
+        jwt_secret_key="x",
+        refresh_token_pepper="y",
+    )
+    created: list[object] = []
+    closed = 0
+    original_close = Resources.close
+
+    async def tracked_close(self: Resources) -> None:
+        nonlocal closed
+        closed += 1
+        await original_close(self)
+
+    def tracked_create(cfg: Settings):
+        res = create_resources(cfg)
+        created.append(res)
+        return res
+
+    monkeypatch.setattr(server_module, "create_resources", tracked_create)
+    monkeypatch.setattr(Resources, "close", tracked_close)
+
+    class Server:
+        started = True
+
+        async def serve(self) -> None:
+            await asyncio.sleep(0.05)
+
+    await run(
+        settings=settings,
+        server_factory=lambda _: Server(),  # type: ignore[return-value]
+    )
+
+    assert len(created) == 1
+    assert closed == 1

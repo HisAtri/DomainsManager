@@ -34,6 +34,7 @@ async def run(
     resource_factory: Callable[
         [Settings], Awaitable[Resources]
     ] = create_worker_resources,
+    close_resources: bool = True,
 ) -> None:
     effective_settings = settings or get_settings()
     resources = await resource_factory(effective_settings)
@@ -81,7 +82,8 @@ async def run(
     finally:
         if cleanup_signals is not None:
             cleanup_signals()
-        await resources.close()
+        if close_resources:
+            await resources.close()
 
 
 def main() -> None:

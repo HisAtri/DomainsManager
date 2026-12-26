@@ -28,7 +28,24 @@ async def create_background_resources(settings: Settings) -> Resources:
     return create_resources(settings)
 
 
-async def run_worker_after_startup(*, settings: Settings, stop: Event) -> None:
+async def run_worker_after_startup(
+    *,
+    settings: Settings,
+    stop: Event,
+    shared_resources: Resources | None = None,
+) -> None:
+    if shared_resources is not None:
+
+        async def reuse(_: Settings) -> Resources:
+            return shared_resources
+
+        await run_worker(
+            settings=settings,
+            stop=stop,
+            resource_factory=reuse,
+            close_resources=False,
+        )
+        return
     await run_worker(
         settings=settings,
         stop=stop,
@@ -36,7 +53,24 @@ async def run_worker_after_startup(*, settings: Settings, stop: Event) -> None:
     )
 
 
-async def run_scheduler_after_startup(*, settings: Settings, stop: Event) -> None:
+async def run_scheduler_after_startup(
+    *,
+    settings: Settings,
+    stop: Event,
+    shared_resources: Resources | None = None,
+) -> None:
+    if shared_resources is not None:
+
+        async def reuse(_: Settings) -> Resources:
+            return shared_resources
+
+        await run_scheduler(
+            settings=settings,
+            stop=stop,
+            resource_factory=reuse,
+            close_resources=False,
+        )
+        return
     await run_scheduler(
         settings=settings,
         stop=stop,
@@ -44,7 +78,24 @@ async def run_scheduler_after_startup(*, settings: Settings, stop: Event) -> Non
     )
 
 
-async def run_notifier_after_startup(*, settings: Settings, stop: Event) -> None:
+async def run_notifier_after_startup(
+    *,
+    settings: Settings,
+    stop: Event,
+    shared_resources: Resources | None = None,
+) -> None:
+    if shared_resources is not None:
+
+        async def reuse(_: Settings) -> Resources:
+            return shared_resources
+
+        await run_notifier(
+            settings=settings,
+            stop=stop,
+            resource_factory=reuse,
+            close_resources=False,
+        )
+        return
     await run_notifier(
         settings=settings,
         stop=stop,
@@ -64,9 +115,15 @@ async def run(
     """Serve HTTP and process refresh, scheduling, and notification work."""
     effective_settings = settings or get_settings()
     await initialize_empty_sqlite_database(effective_settings)
+    # 一体化进程内共享单一 Resources / 数据库连接池，避免创建 4 倍连接池及加重 SQLite 写锁竞争。
+    shared_resources = create_resources(effective_settings)
     stop = Event()
     config = uvicorn.Config(
-        create_app(effective_settings),
+        create_app(
+            effective_settings,
+            resource_factory=lambda _: shared_resources,
+            manage_resources=False,
+        ),
         host=effective_settings.server_host,
         port=effective_settings.server_port,
     )
@@ -85,6 +142,17 @@ async def run(
                 exc_info=error,
             )
 
+    def _invoke(
+        runner: BackgroundRunner, default_runner: BackgroundRunner
+    ) -> Awaitable[None]:
+        if runner is default_runner:
+            return runner(
+                settings=effective_settings,
+                stop=stop,
+                shared_resources=shared_resources,
+            )
+        return runner(settings=effective_settings, stop=stop)
+
     try:
         while not server.started:
             if server_task.done():
@@ -92,14 +160,14 @@ async def run(
             await asyncio.sleep(0.01)
         background = [
             asyncio.create_task(
-                worker_runner(settings=effective_settings, stop=stop), name="worker"
+                _invoke(worker_runner, run_worker_after_startup), name="worker"
             ),
             asyncio.create_task(
-                scheduler_runner(settings=effective_settings, stop=stop),
+                _invoke(scheduler_runner, run_scheduler_after_startup),
                 name="scheduler",
             ),
             asyncio.create_task(
-                notifier_runner(settings=effective_settings, stop=stop), name="notifier"
+                _invoke(notifier_runner, run_notifier_after_startup), name="notifier"
             ),
         ]
         for task in background:
@@ -118,6 +186,8 @@ async def run(
             for task in pending:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
+        # 在所有后台组件完全停止后统一释放共享连接池与限流资源。
+        await shared_resources.close()
 
 
 async def initialize_empty_sqlite_database(settings: Settings) -> None:

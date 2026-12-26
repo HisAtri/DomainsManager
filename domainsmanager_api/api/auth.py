@@ -189,6 +189,7 @@ async def register(
     context: AuthContextDependency,
     anti_bot_session: Annotated[AsyncSession, Depends(get_session)],
 ) -> AuthResultResponse:
+    await request.app.state.resources.ensure_fresh_policies()
     await _enforce_ip_rate_limit(request, "auth:register", "expensive")
     await verify_anti_bot(
         request,
@@ -288,6 +289,7 @@ async def login(
     turnstile_token: str | None = Form(default=None),
 ) -> AuthResultResponse:
     del scope
+    await request.app.state.resources.ensure_fresh_policies()
     await _enforce_ip_rate_limit(request, "auth:login", "expensive")
     await verify_anti_bot(
         request,
@@ -334,6 +336,7 @@ async def refresh_token(
     auth: AuthServiceDependency,
     context: AuthContextDependency,
 ) -> TokenPairResponse:
+    await request.app.state.resources.ensure_fresh_policies()
     await _enforce_ip_rate_limit(request, "auth:refresh", "normal")
     token = request.cookies.get(request.app.state.settings.refresh_cookie_name)
     if token is None:

@@ -1,13 +1,14 @@
 import logging
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from time import monotonic
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
@@ -57,6 +58,40 @@ class Resources:
     notifier: NotificationOutboxService
     rate_limiter: RateLimiter
     oauth: OAuthService | None = None
+    _policies_checked_at: float = field(default=0.0, repr=False)
+    _policies_fingerprint: tuple[int, int, str | None] | None = field(
+        default=None, repr=False
+    )
+
+    async def _read_policies_fingerprint(self) -> tuple[int, int, str | None]:
+        async with self.sessions() as session:
+            count, version_sum, latest_updated = (
+                await session.execute(
+                    select(
+                        func.count(),
+                        func.coalesce(func.sum(GlobalSetting.version), 0),
+                        func.max(GlobalSetting.updated_at),
+                    )
+                )
+            ).one()
+        return (
+            int(count or 0),
+            int(version_sum or 0),
+            str(latest_updated) if latest_updated is not None else None,
+        )
+
+    async def ensure_fresh_policies(self, *, max_age_seconds: float = 5.0) -> None:
+        """按短周期节流比对数据库版本摘要，确保多 API 进程也能同步全局策略变更。"""
+        now = monotonic()
+        if (
+            self._policies_fingerprint is not None
+            and now - self._policies_checked_at < max_age_seconds
+        ):
+            return
+        fingerprint = await self._read_policies_fingerprint()
+        self._policies_checked_at = monotonic()
+        if fingerprint != self._policies_fingerprint:
+            await self.reload_global_policies()
 
     async def reload_global_policies(self) -> Settings:
         """Refresh runtime policies from persisted settings without restarting the process."""
@@ -75,6 +110,21 @@ class Resources:
                     )
                 ).scalars()
             }
+            count, version_sum, latest_updated = (
+                await session.execute(
+                    select(
+                        func.count(),
+                        func.coalesce(func.sum(GlobalSetting.version), 0),
+                        func.max(GlobalSetting.updated_at),
+                    )
+                )
+            ).one()
+        self._policies_fingerprint = (
+            int(count or 0),
+            int(version_sum or 0),
+            str(latest_updated) if latest_updated is not None else None,
+        )
+        self._policies_checked_at = monotonic()
         overrides: dict[str, object] = {}
         for key, raw in rows.items():
             definition = GLOBAL_SETTING_BY_KEY[key]
