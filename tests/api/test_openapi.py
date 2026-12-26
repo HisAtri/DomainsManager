@@ -236,3 +236,36 @@ def test_implemented_admin_operations_match_contract() -> None:
     }
 
     assert actual == expected
+
+
+@pytest.mark.contract
+def test_all_implemented_operations_match_openapi_bidirectionally() -> None:
+    document = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+    methods = {"get", "post", "put", "patch", "delete"}
+    spec_ops: set[tuple[str, str, str]] = set()
+    for path, path_item in document["paths"].items():
+        prefix = "" if path.startswith("/health/") else "/api/v1"
+        for method, operation in path_item.items():
+            if method not in methods:
+                continue
+            # 显式标记为 x-status: planned 的预留接口允许暂未注册运行时路由，避免遗忘路线图。
+            if operation.get("x-status") == "planned":
+                continue
+            spec_ops.add((prefix + path, method, operation["operationId"]))
+
+    app = create_app(
+        Settings(
+            database_type="sqlite",
+            database_path=":memory:",
+            jwt_secret_key="x",
+            refresh_token_pepper="y",
+        )
+    )
+    runtime_ops = {
+        (path, method, operation["operationId"])
+        for path, path_item in app.openapi()["paths"].items()
+        for method, operation in path_item.items()
+        if method in methods
+    }
+
+    assert runtime_ops == spec_ops

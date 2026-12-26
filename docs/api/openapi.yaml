@@ -623,9 +623,11 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
   /admin/users/{user_id}/reset-password:
     post:
+      x-status: planned
       tags: [Admin users]
       operationId: beginPasswordResetAsAdmin
-      summary: 创建一次性密码重置流程
+      summary: 创建一次性密码重置流程（规划中/待实现）
+      description: '[Planned / 待实现] 管理员重置用户密码仍在产品实现计划（M5）内，当前尚未注册运行时路由。'
       parameters:
         - $ref: '#/components/parameters/UserId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -895,12 +897,42 @@ paths:
               schema: { $ref: '#/components/schemas/RefreshPolicy' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /anti-bot/captcha:
+    get:
+      tags: [Anti-bot]
+      operationId: getCaptchaChallenge
+      summary: 获取图片验证码挑战
+      parameters:
+        - name: operation
+          in: query
+          required: true
+          schema: { type: string, enum: [register, login, create_domain, refresh_domain] }
+      responses:
+        '200':
+          description: 图片验证码挑战与加密令牌
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /anti-bot/pow:
+    get:
+      tags: [Anti-bot]
+      operationId: getPowChallenge
+      summary: 获取 ALTCHA 工作量证明挑战
+      parameters:
+        - name: operation
+          in: query
+          required: true
+          schema: { type: string, enum: [create_domain, refresh_domain] }
+      responses:
+        '200':
+          description: ALTCHA PoW 挑战载荷
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /admin/settings:
     get:
       tags: [Admin settings]
       operationId: listGlobalSettings
       summary: 获取后台全局设置
-      description: Secret 设置不返回明文；密码等字段只返回是否已配置。
+      description: 仅限管理员访问；依据 ADR-0002，管理员全局设置页面允许明文响应密钥字段以便运维核对。
       responses:
         '200':
           description: 已注册的全局设置
@@ -909,6 +941,31 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/GlobalSetting' } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      tags: [Admin settings]
+      operationId: updateGlobalSettings
+      summary: 批量更新后台全局设置
+      responses:
+        '200':
+          description: 更新后的全部已提交设置项
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/GlobalSetting' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/settings/test-email:
+    post:
+      tags: [Admin settings]
+      operationId: sendTestEmail
+      summary: 发送 SMTP 测试邮件
+      responses:
+        '200':
+          description: 测试邮件已发送
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /admin/settings/{key}:
     put:
       tags: [Admin settings]
@@ -1053,6 +1110,25 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/RateLimited' }
+  /admin/tasks/{task_id}:
+    get:
+      tags: [Admin domains]
+      operationId: getTaskAsAdmin
+      summary: 管理员跨用户查询刷新任务状态
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 刷新任务详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefreshTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /admin/domain-checks:
     get:
       tags: [Admin domains]
@@ -1681,6 +1757,10 @@ components:
       properties:
         revision: { type: string }
         registration_enabled: { type: boolean }
+        smtp_enabled: { type: boolean }
+        email_verification_enabled: { type: boolean }
+        anti_bot_mode: { type: string }
+        turnstile_site_key: { type: string }
         site_name: { type: string }
         site_logo: { type: string }
         site_favicon: { type: string }

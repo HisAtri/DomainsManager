@@ -118,7 +118,11 @@ def reject() -> None:
     )
 
 
-@router.get("/captcha", response_model=CaptchaChallenge)
+@router.get(
+    "/captcha",
+    response_model=CaptchaChallenge,
+    operation_id="getCaptchaChallenge",
+)
 async def captcha(
     operation: Operation,
     request: Request,
@@ -160,7 +164,7 @@ async def captcha(
     )
 
 
-@router.get("/pow")
+@router.get("/pow", operation_id="getPowChallenge")
 async def pow(
     operation: Literal["create_domain", "refresh_domain"],
     request: Request,

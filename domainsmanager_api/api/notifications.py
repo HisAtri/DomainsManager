@@ -122,7 +122,11 @@ def validate_rule(
         )
 
 
-@router.get("", response_model=list[NotificationRuleResponse])
+@router.get(
+    "",
+    response_model=list[NotificationRuleResponse],
+    operation_id="listNotificationRules",
+)
 async def list_rules(
     current: CurrentUserDependency, notifications: NotificationServiceDependency
 ) -> list[NotificationRuleResponse]:
@@ -130,7 +134,10 @@ async def list_rules(
 
 
 @router.post(
-    "", response_model=NotificationRuleResponse, status_code=status.HTTP_201_CREATED
+    "",
+    response_model=NotificationRuleResponse,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="createNotificationRule",
 )
 async def create_rule(
     body: CreateNotificationRuleRequest,
@@ -163,7 +170,11 @@ async def create_rule(
     return response(rule)
 
 
-@router.get("/deliveries", response_model=list[NotificationDeliveryResponse])
+@router.get(
+    "/deliveries",
+    response_model=list[NotificationDeliveryResponse],
+    operation_id="listNotificationDeliveries",
+)
 async def list_deliveries(
     current: CurrentUserDependency,
     notifications: NotificationServiceDependency,
@@ -175,7 +186,11 @@ async def list_deliveries(
     ]
 
 
-@router.get("/{rule_id}", response_model=NotificationRuleResponse)
+@router.get(
+    "/{rule_id}",
+    response_model=NotificationRuleResponse,
+    operation_id="getNotificationRule",
+)
 async def get_rule(
     rule_id: UUID,
     current: CurrentUserDependency,
@@ -189,7 +204,11 @@ async def get_rule(
         ) from error
 
 
-@router.patch("/{rule_id}", response_model=NotificationRuleResponse)
+@router.patch(
+    "/{rule_id}",
+    response_model=NotificationRuleResponse,
+    operation_id="updateNotificationRule",
+)
 async def update_rule(
     rule_id: UUID,
     body: UpdateNotificationRuleRequest,
@@ -244,7 +263,11 @@ async def update_rule(
     return response(rule)
 
 
-@router.delete("/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{rule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteNotificationRule",
+)
 async def delete_rule(
     rule_id: UUID,
     current: CurrentUserDependency,
