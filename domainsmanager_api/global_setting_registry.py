@@ -3,8 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
 
+_DEFAULT_POLICIES = RuntimePolicies()
 ValueKind = Literal["integer", "number", "boolean", "string", "choice", "json"]
 _MISSING = object()
 
@@ -26,15 +28,14 @@ class GlobalSettingDefinition:
     placeholder: str | None = None
     default_value: Any = _MISSING
 
-    @property
-    def uses_registry_default(self) -> bool:
-        return self.default_value is not _MISSING
-
-    def default(self, settings: Settings) -> Any:
+    def default(self, _settings: Settings | None = None) -> Any:
         if self.default_value is not _MISSING:
             return self.default_value
-        value = getattr(settings, self.key)
-        return value
+        return getattr(_DEFAULT_POLICIES, self.key)
+
+    @property
+    def uses_registry_default(self) -> bool:
+        return True
 
 
 def integer(

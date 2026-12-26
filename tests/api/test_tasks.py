@@ -7,12 +7,14 @@ from domainsmanager_api.main import create_app
 from domainsmanager_api.notifier import delivery_settings
 from domainsmanager_api.settings import Settings
 from domainsmanager_persistence.db import run_migrations
-from tests.database import sqlite_database
+from tests.database import seed_global_settings, sqlite_database
 
 
 async def make_client(tmp_path: Path) -> TestClient:
     database = tmp_path / "tasks-api.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
     return TestClient(
         create_app(
             Settings(
@@ -21,7 +23,6 @@ async def make_client(tmp_path: Path) -> TestClient:
                 database_path=str(database),
                 jwt_secret_key="x",
                 refresh_token_pepper="y",
-                registration_enabled=True,
                 bootstrap_admin_username="task-admin",
                 bootstrap_admin_password="123456",
             )
@@ -176,7 +177,7 @@ async def test_admin_stores_smtp_password_as_plaintext_and_returns_it(
         assert listed.status_code == 200
         assert "smtp-test-password" in listed.text
         resources = client.app.state.resources
-        effective = await delivery_settings(resources.settings, resources.sessions)
+        effective = await delivery_settings(resources.sessions)
         assert effective.smtp_password == "smtp-test-password"
 
 
@@ -202,7 +203,7 @@ async def test_admin_webhook_proxy_is_plaintext_visible_and_validated(
         assert updated.json()["value"] == proxy
         assert proxy in client.get("/api/v1/admin/settings", headers=headers).text
         resources = client.app.state.resources
-        effective = await delivery_settings(resources.settings, resources.sessions)
+        effective = await delivery_settings(resources.sessions)
         assert effective.webhook_proxy_url == proxy
 
         invalid = client.put(

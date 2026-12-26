@@ -10,22 +10,28 @@ from domainsmanager_api.rate_limit import (
 )
 from domainsmanager_api.settings import Settings
 from domainsmanager_persistence.db import run_migrations
-from tests.database import sqlite_database
+from tests.database import seed_global_settings, sqlite_database
 
 
 async def make_client(tmp_path: Path, **overrides: object) -> TestClient:
+    from domainsmanager_api.runtime_policies import RuntimePolicies
+
     database = tmp_path / "rate-limit-api.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    policy_keys = set(RuntimePolicies.model_fields)
+    policy_overrides = {k: v for k, v in overrides.items() if k in policy_keys}
+    settings_overrides = {k: v for k, v in overrides.items() if k not in policy_keys}
+    await seed_global_settings(db_config, registration_enabled=True, **policy_overrides)
     settings = Settings(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
         bootstrap_admin_username="admin",
         bootstrap_admin_password="123456",
-        **overrides,
+        **settings_overrides,
     )
     return TestClient(create_app(settings))
 

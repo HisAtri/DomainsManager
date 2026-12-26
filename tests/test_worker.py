@@ -33,7 +33,6 @@ async def test_worker_uses_configured_polling_and_closes_resources() -> None:
         _env_file=None,
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        worker_poll_interval_seconds=0.1,
     )
 
     await run(settings=settings, stop=stop, resource_factory=factory)
@@ -90,7 +89,6 @@ async def test_worker_recovers_after_transient_cycle_error() -> None:
         _env_file=None,
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        worker_poll_interval_seconds=0.05,
     )
 
     await run(

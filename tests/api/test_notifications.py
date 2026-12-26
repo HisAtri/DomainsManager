@@ -11,20 +11,21 @@ from domainsmanager_persistence.models import (
     DomainCheck,
     NotificationOutbox,
 )
-from tests.database import sqlite_database
+from tests.database import seed_global_settings, sqlite_database
 
 
 @pytest.mark.asyncio
 async def test_notification_rule_create_and_list(tmp_path: Path) -> None:
     database = tmp_path / "notifications.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
     settings = Settings(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
     )
     with TestClient(create_app(settings)) as client:
         registered = client.post(
@@ -80,14 +81,15 @@ async def test_notification_rule_create_and_list(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_notification_delivery_history_is_owner_scoped(tmp_path: Path) -> None:
     database = tmp_path / "delivery-history.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
     settings = Settings(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
     )
     with TestClient(create_app(settings)) as client:
         registered = client.post(

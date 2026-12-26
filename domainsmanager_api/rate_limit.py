@@ -6,6 +6,7 @@ from threading import Lock
 from time import monotonic
 from typing import Protocol
 
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
 
 
@@ -154,9 +155,9 @@ return {count, redis.call('TTL', KEYS[1])}
 
 
 class RateLimiter:
-    def __init__(self, store: RateLimitStore, settings: Settings) -> None:
+    def __init__(self, store: RateLimitStore, policies: RuntimePolicies) -> None:
         self._store = store
-        self.update(settings)
+        self.update(policies)
 
     async def start(self) -> None:
         await self._store.start()
@@ -164,17 +165,17 @@ class RateLimiter:
     async def close(self) -> None:
         await self._store.close()
 
-    def update(self, settings: Settings) -> None:
+    def update(self, policies: RuntimePolicies) -> None:
         self._policies = {
             "normal": RateLimitPolicy(
                 "normal",
-                settings.normal_rate_limit_attempts,
-                settings.normal_rate_limit_window_seconds,
+                policies.normal_rate_limit_attempts,
+                policies.normal_rate_limit_window_seconds,
             ),
             "expensive": RateLimitPolicy(
                 "expensive",
-                settings.expensive_rate_limit_attempts,
-                settings.expensive_rate_limit_window_seconds,
+                policies.expensive_rate_limit_attempts,
+                policies.expensive_rate_limit_window_seconds,
             ),
         }
         serialized = ";".join(
@@ -199,7 +200,9 @@ class RateLimiter:
         return await self._store.consume_once(namespace, token_key, ttl_seconds)
 
 
-def create_rate_limiter(settings: Settings) -> RateLimiter:
+def create_rate_limiter(
+    settings: Settings, policies: RuntimePolicies | None = None
+) -> RateLimiter:
     if settings.rate_limit_backend == "redis":
         if not settings.rate_limit_redis_url:
             raise RateLimitConfigurationError(
@@ -210,4 +213,4 @@ def create_rate_limiter(settings: Settings) -> RateLimiter:
         )
     else:
         store = MemoryRateLimitStore()
-    return RateLimiter(store, settings)
+    return RateLimiter(store, policies or RuntimePolicies())

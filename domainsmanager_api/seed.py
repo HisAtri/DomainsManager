@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 from sqlalchemy import select
 
@@ -12,8 +13,12 @@ from domainsmanager_persistence.models import AppUser
 
 
 async def run() -> None:
-    settings = get_settings().model_copy(update={"registration_enabled": True})
+    settings = get_settings()
     resources = create_resources(settings)
+    # 种子脚本仅在本地进程内临时放开注册以创建演示账号，不修改全局设置表。
+    resources.auth._configuration = replace(
+        resources.auth._configuration, registration_enabled=True
+    )
     try:
         for username, password in (
             ("demo-admin", "demo-admin-123"),

@@ -225,10 +225,7 @@ async def test_setting_values_parses_false_boolean_string(tmp_path: Path) -> Non
         async with sessions() as session:
             values = await setting_values(
                 session,
-                Settings(
-                    _env_file=None,
-                    email_verification_enabled=True,
-                ),
+                Settings(_env_file=None),
             )
             assert values["email_verification_enabled"] is False
     finally:
@@ -248,30 +245,23 @@ async def test_register_validates_email_before_creating_account_and_defers_verif
 
     sent: list[tuple[str, str]] = []
 
-    async def fake_send(recipient: str, link: str, _settings, _sessions) -> None:
+    async def fake_send(recipient: str, link: str, _sessions) -> None:
         sent.append((recipient, link))
 
     monkeypatch.setattr(auth_api, "send_verification_email", fake_send)
 
-    database = tmp_path / "register-verify.db"
-    await run_migrations(sqlite_database(database))
-    engine = create_engine(sqlite_database(database))
-    sessions = create_session_factory(engine)
-    try:
-        async with sessions() as session:
-            from domainsmanager_persistence.models import GlobalSetting
+    from tests.database import seed_global_settings
 
-            session.add(
-                GlobalSetting(
-                    key="site_url",
-                    value="https://console.example.test",
-                    version=1,
-                    updated_at=datetime.now(UTC),
-                )
-            )
-            await session.commit()
-    finally:
-        await engine.dispose()
+    database = tmp_path / "register-verify.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(
+        db_config,
+        site_url="https://console.example.test",
+        registration_enabled=True,
+        email_verification_enabled=True,
+        email_domain_allowlist="@gmail.com",
+    )
     client = TestClient(
         create_app(
             Settings(
@@ -280,9 +270,6 @@ async def test_register_validates_email_before_creating_account_and_defers_verif
                 database_path=str(database),
                 jwt_secret_key="x",
                 refresh_token_pepper="y",
-                registration_enabled=True,
-                email_verification_enabled=True,
-                email_domain_allowlist="@gmail.com",
             )
         )
     )

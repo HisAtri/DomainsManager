@@ -1,6 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
 
 
@@ -18,7 +19,10 @@ def test_settings_load_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert settings.server_host == "0.0.0.0"
     assert settings.server_port == 8080
-    assert settings.registration_enabled is True
+    # 业务运行策略已从 Settings / .env 移除，即使环境变量存在也不会出现在 Settings 中。
+    assert not hasattr(settings, "registration_enabled")
+    assert not hasattr(settings, "check_interval_seconds")
+    assert not hasattr(settings, "smtp_password")
     database = settings.database_config()
     assert database.host == "db.example"
     assert database.name == "domains"
@@ -31,8 +35,6 @@ def test_settings_default_to_local_only_server() -> None:
 
     assert settings.server_host == "127.0.0.1"
     assert settings.server_port == 7920
-    assert settings.registration_enabled is False
-    assert settings.check_interval_seconds == 604_800
     assert not hasattr(settings, "database_url")
 
 
@@ -52,13 +54,23 @@ def test_settings_accept_nonempty_auth_secrets() -> None:
 
 
 @pytest.mark.unit
-def test_settings_reject_task_retry_cap_lower_than_base() -> None:
+def test_runtime_policies_defaults_and_validation() -> None:
+    policies = RuntimePolicies()
+    assert policies.registration_enabled is False
+    assert policies.check_interval_seconds == 604_800
+
     with pytest.raises(ValidationError, match="must not be less"):
-        Settings(
-            _env_file=None,
+        RuntimePolicies(
             task_retry_base_seconds=60,
             task_retry_max_seconds=30,
         )
+    with pytest.raises(ValidationError, match="must not be less"):
+        RuntimePolicies(
+            notification_retry_base_seconds=60,
+            notification_retry_max_seconds=30,
+        )
+    with pytest.raises(ValidationError, match="HTTP or SOCKS5"):
+        RuntimePolicies(webhook_proxy_url="https://proxy.example:443")
 
 
 @pytest.mark.unit

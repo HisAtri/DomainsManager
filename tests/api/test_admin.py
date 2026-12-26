@@ -18,12 +18,14 @@ from domainsmanager_persistence.models import (
     ManagedDomain,
     SecurityAuditEvent,
 )
-from tests.database import sqlite_database
+from tests.database import seed_global_settings, sqlite_database
 
 
 async def make_client(tmp_path: Path) -> TestClient:
     database = tmp_path / "admin-api.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
     return TestClient(
         create_app(
             Settings(
@@ -32,7 +34,6 @@ async def make_client(tmp_path: Path) -> TestClient:
                 database_path=str(database),
                 jwt_secret_key="x",
                 refresh_token_pepper="y",
-                registration_enabled=True,
                 bootstrap_admin_username="admin",
                 bootstrap_admin_password="123456",
             )

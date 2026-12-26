@@ -79,14 +79,17 @@ class FakeProvider:
 
 @pytest.fixture
 def client(tmp_path):
+    from tests.database import seed_global_settings
+
     database = tmp_path / "oauth.db"
-    asyncio.run(run_migrations(sqlite_database(database)))
+    db_config = sqlite_database(database)
+    asyncio.run(run_migrations(db_config))
+    asyncio.run(seed_global_settings(db_config, registration_enabled=True))
     settings = Settings(
         _env_file=None,
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
     )
     with TestClient(create_app(settings), base_url="http://localhost") as client:
         client.app.state.resources.oauth.configuration_loader = None

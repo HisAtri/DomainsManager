@@ -1,7 +1,5 @@
 import logging
 import re
-import sqlite3
-from datetime import UTC, datetime
 from html import unescape
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -12,7 +10,7 @@ from fastapi.testclient import TestClient
 from domainsmanager_api.main import create_app
 from domainsmanager_api.settings import Settings
 from domainsmanager_persistence.db import run_migrations
-from tests.database import sqlite_database
+from tests.database import seed_global_settings, sqlite_database
 
 
 async def make_client(
@@ -25,23 +23,21 @@ async def make_client(
     site_url: str | None = None,
 ):
     database = tmp_path / "auth-api.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    overrides: dict[str, object] = {
+        "registration_enabled": registration_enabled,
+        "email_verification_enabled": email_verification_enabled,
+    }
     if site_url is not None:
-        with sqlite3.connect(database) as connection:
-            connection.execute(
-                "INSERT INTO global_setting "
-                "(key, value, version, updated_by_user_id, updated_at) "
-                "VALUES (?, ?, 1, NULL, ?)",
-                ("site_url", site_url, datetime.now(UTC).isoformat()),
-            )
+        overrides["site_url"] = site_url
+    await seed_global_settings(db_config, **overrides)
     settings = Settings(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=registration_enabled,
-        email_verification_enabled=email_verification_enabled,
         bootstrap_admin_username=bootstrap_admin_username,
         bootstrap_admin_password=bootstrap_admin_password,
     )

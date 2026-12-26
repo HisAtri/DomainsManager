@@ -250,9 +250,7 @@ async def register(
                     email=str(body.email),
                     site_url=site_url,
                 )
-                await send_verification_email(
-                    str(body.email), link, request.app.state.settings, session_factory
-                )
+                await send_verification_email(str(body.email), link, session_factory)
             except ValueError as error:
                 raise HTTPException(
                     status_code=422,
@@ -391,9 +389,7 @@ async def update_me(
                 email=str(request.email),
                 site_url=validate_site_url(str(config["site_url"])),
             )
-            await send_verification_email(
-                str(request.email), link, settings, resources.sessions
-            )
+            await send_verification_email(str(request.email), link, resources.sessions)
         except ValueError as error:
             # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
             raise HTTPException(
@@ -467,9 +463,7 @@ async def resend_email_verification(
             email=user.pending_email,
             site_url=validate_site_url(str(config["site_url"])),
         )
-        await send_verification_email(
-            user.pending_email, link, settings, resources.sessions
-        )
+        await send_verification_email(user.pending_email, link, resources.sessions)
     except ValueError as error:
         # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
         raise HTTPException(

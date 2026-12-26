@@ -14,6 +14,7 @@ from domainsmanager_api.component_logging import (
     wait_or_stop,
 )
 from domainsmanager_api.resources import Resources, create_resources
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings, get_settings
 from domainsmanager_persistence.db import run_migrations
 
@@ -38,8 +39,11 @@ async def run(
 ) -> None:
     effective_settings = settings or get_settings()
     resources = await resource_factory(effective_settings)
-    if isinstance(resources, Resources):
-        effective_settings = await resources.reload_global_policies()
+    policies = (
+        await resources.reload_global_policies()
+        if isinstance(resources, Resources)
+        else RuntimePolicies()
+    )
     worker_id = os.environ.get("DOMAINSMANAGER_WORKER_ID", default_worker_id())
     effective_stop = stop or Event()
     cleanup_signals = install_shutdown_signals(effective_stop) if stop is None else None
@@ -59,7 +63,7 @@ async def run(
         while not effective_stop.is_set():
             try:
                 if isinstance(resources, Resources):
-                    effective_settings = await resources.reload_global_policies()
+                    policies = await resources.reload_global_policies()
                 ran = await run_component_cycle(
                     "worker", worker_id, resources.tasks.run_once(worker_id)
                 )
@@ -69,7 +73,7 @@ async def run(
                 await wait_or_stop(
                     effective_stop,
                     error_backoff_seconds(
-                        effective_settings.worker_poll_interval_seconds,
+                        policies.worker_poll_interval_seconds,
                         consecutive_errors,
                     ),
                 )
@@ -77,7 +81,7 @@ async def run(
             if not ran:
                 await wait_or_stop(
                     effective_stop,
-                    effective_settings.worker_poll_interval_seconds,
+                    policies.worker_poll_interval_seconds,
                 )
     finally:
         if cleanup_signals is not None:

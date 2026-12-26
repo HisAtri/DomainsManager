@@ -8,8 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from domainsmanager_api import notifier
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.schemas.notifications import CreateNotificationRuleRequest
-from domainsmanager_api.settings import Settings
 from domainsmanager_application.notifications import (
     NotificationDeliveryFailure,
     OutboxMessage,
@@ -67,20 +67,19 @@ def message() -> OutboxMessage:
 async def test_webhook_streams_headers_only_and_uses_only_admin_proxy(
     monkeypatch,
 ) -> None:
-    settings = Settings(
-        _env_file=None,
+    policies = RuntimePolicies(
         webhook_proxy_url="socks5://proxy.example.test:1080",
     )
 
-    async def effective(*_args: object) -> Settings:
-        return settings
+    async def effective(*_args: object) -> RuntimePolicies:
+        return policies
 
     monkeypatch.setattr(notifier, "delivery_settings", effective)
     monkeypatch.setattr(notifier.httpx, "AsyncClient", FakeClient)
     FakeClient.status_code = 204
     FakeClient.response_headers = {"Content-Encoding": "gzip"}
 
-    result = await notifier.deliver(message(), settings, object())
+    result = await notifier.deliver(message(), object())
 
     assert result.outcome == "success"
     assert result.response_status_code == 204
@@ -106,10 +105,10 @@ async def test_webhook_streams_headers_only_and_uses_only_admin_proxy(
 async def test_webhook_statuses_are_classified_and_sanitized(
     monkeypatch, status: int, outcome: str, retryable: bool, message_text: str
 ) -> None:
-    settings = Settings(_env_file=None)
+    policies = RuntimePolicies()
 
-    async def effective(*_args: object) -> Settings:
-        return settings
+    async def effective(*_args: object) -> RuntimePolicies:
+        return policies
 
     monkeypatch.setattr(notifier, "delivery_settings", effective)
     monkeypatch.setattr(notifier.httpx, "AsyncClient", FakeClient)
@@ -117,7 +116,7 @@ async def test_webhook_statuses_are_classified_and_sanitized(
     FakeClient.response_headers = {"Retry-After": "120"}
 
     with pytest.raises(NotificationDeliveryFailure) as raised:
-        await notifier.deliver(message(), settings, object())
+        await notifier.deliver(message(), object())
 
     assert raised.value.outcome == outcome
     assert raised.value.retryable is retryable
@@ -183,18 +182,19 @@ def test_smtp_unwraps_secret_password_and_verifies_tls_certificates(
     monkeypatch.setattr(notifier.smtplib, "SMTP", FakeSmtp)
     monkeypatch.setattr(notifier.smtplib, "SMTP_SSL", FakeSmtp)
 
-    settings = Settings(
-        _env_file=None,
+    from pydantic import SecretStr
+
+    policies = RuntimePolicies(
         smtp_enabled=True,
         smtp_host="smtp.example.test",
         smtp_port=465 if encryption == "ssl_tls" else 587,
         smtp_encryption=encryption,
         smtp_from="noreply@example.test",
         smtp_username="mailer",
-        smtp_password="plain-secret-value",
+        smtp_password=SecretStr("plain-secret-value"),
     )
     notifier._send_rendered_email(
-        "user@example.test", "Test Subject", "plain body", "<p>html</p>", settings
+        "user@example.test", "Test Subject", "plain body", "<p>html</p>", policies
     )
 
     assert captured["login"] == ("mailer", "plain-secret-value")

@@ -15,6 +15,7 @@ from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
 from domainsmanager_api.notifier import deliver
 from domainsmanager_api.oauth_providers import build_oauth_providers
 from domainsmanager_api.rate_limit import RateLimiter, create_rate_limiter
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
 from domainsmanager_application.domains import DomainService
 from domainsmanager_application.notifications import (
@@ -57,6 +58,7 @@ class Resources:
     notifications: NotificationRuleService
     notifier: NotificationOutboxService
     rate_limiter: RateLimiter
+    policies: RuntimePolicies = field(default_factory=RuntimePolicies)
     oauth: OAuthService | None = None
     _policies_checked_at: float = field(default=0.0, repr=False)
     _policies_fingerprint: tuple[int, int, str | None] | None = field(
@@ -93,13 +95,13 @@ class Resources:
         if fingerprint != self._policies_fingerprint:
             await self.reload_global_policies()
 
-    async def reload_global_policies(self) -> Settings:
+    async def reload_global_policies(self) -> RuntimePolicies:
         """Refresh runtime policies from persisted settings without restarting the process."""
-        runtime_fields = self.settings.__class__.model_fields
+        policy_fields = RuntimePolicies.model_fields
         keys = [
             key
             for key, definition in GLOBAL_SETTING_BY_KEY.items()
-            if key in runtime_fields
+            if key in policy_fields
         ]
         async with self.sessions() as session:
             rows = {
@@ -136,11 +138,14 @@ class Resources:
                 overrides[key] = float(raw)
             else:
                 overrides[key] = raw or None
-        effective = self.settings.model_copy(update=overrides)
+        effective = RuntimePolicies.model_validate(
+            {**RuntimePolicies().model_dump(), **overrides}
+        )
+        self.policies = effective
         self.auth._configuration = AuthConfiguration(
             registration_enabled=effective.registration_enabled,
-            access_ttl=timedelta(seconds=effective.access_token_ttl_seconds),
-            refresh_ttl=timedelta(seconds=effective.refresh_token_ttl_seconds),
+            access_ttl=timedelta(seconds=self.settings.access_token_ttl_seconds),
+            refresh_ttl=timedelta(seconds=self.settings.refresh_token_ttl_seconds),
         )
         self.domains._initial_task_max_attempts = effective.task_max_attempts
         self.tasks._policy = TaskExecutionPolicy(
@@ -234,11 +239,12 @@ def create_resources(settings: Settings) -> Resources:
             int(values.get("oauth_attempt_ttl_seconds", "600")),
         )
 
+    policies = RuntimePolicies()
     store = SqlAlchemyLookupStore(sessions)
     lookup = DomainLookup(store=store)
     lookup.configure_endpoint_retry(
-        base=timedelta(seconds=settings.task_retry_base_seconds),
-        maximum=timedelta(seconds=settings.task_retry_max_seconds),
+        base=timedelta(seconds=policies.task_retry_base_seconds),
+        maximum=timedelta(seconds=policies.task_retry_max_seconds),
     )
     unit_of_work = SqlAlchemyUnitOfWorkFactory(sessions)
     auth = AuthService(
@@ -255,7 +261,7 @@ def create_resources(settings: Settings) -> Resources:
             settings.refresh_token_pepper.get_secret_value()
         ),
         configuration=AuthConfiguration(
-            registration_enabled=settings.registration_enabled,
+            registration_enabled=policies.registration_enabled,
             access_ttl=timedelta(seconds=settings.access_token_ttl_seconds),
             refresh_ttl=timedelta(seconds=settings.refresh_token_ttl_seconds),
         ),
@@ -278,42 +284,43 @@ def create_resources(settings: Settings) -> Resources:
         domains=DomainService(
             unit_of_work=unit_of_work,
             lookup=lookup,
-            initial_task_max_attempts=settings.task_max_attempts,
+            initial_task_max_attempts=policies.task_max_attempts,
         ),
         tasks=RefreshTaskService(
             unit_of_work=unit_of_work,
             lookup=lookup,
             policy=TaskExecutionPolicy(
-                lease_duration=timedelta(seconds=settings.task_lease_seconds),
-                max_attempts=settings.task_max_attempts,
-                retry_base_delay=timedelta(seconds=settings.task_retry_base_seconds),
-                retry_max_delay=timedelta(seconds=settings.task_retry_max_seconds),
+                lease_duration=timedelta(seconds=policies.task_lease_seconds),
+                max_attempts=policies.task_max_attempts,
+                retry_base_delay=timedelta(seconds=policies.task_retry_base_seconds),
+                retry_max_delay=timedelta(seconds=policies.task_retry_max_seconds),
                 successful_check_interval=timedelta(
-                    seconds=settings.check_interval_seconds
+                    seconds=policies.check_interval_seconds
                 ),
                 successful_refresh_ttl=timedelta(
-                    seconds=settings.successful_refresh_ttl_seconds
+                    seconds=policies.successful_refresh_ttl_seconds
                 ),
             ),
         ),
         scheduler=DomainSchedulerService(
             unit_of_work=unit_of_work,
             policy=SchedulerPolicy(
-                check_interval=timedelta(seconds=settings.check_interval_seconds),
-                batch_size=settings.scheduler_batch_size,
+                check_interval=timedelta(seconds=policies.check_interval_seconds),
+                batch_size=policies.scheduler_batch_size,
             ),
         ),
         notifications=NotificationRuleService(unit_of_work=unit_of_work),
         notifier=NotificationOutboxService(
             unit_of_work=unit_of_work,
-            deliver=lambda message: deliver(message, settings, sessions),
-            max_attempts=settings.notification_max_attempts,
+            deliver=lambda message: deliver(message, sessions),
+            max_attempts=policies.notification_max_attempts,
             retry_base_delay=timedelta(
-                seconds=settings.notification_retry_base_seconds
+                seconds=policies.notification_retry_base_seconds
             ),
-            retry_max_delay=timedelta(seconds=settings.notification_retry_max_seconds),
+            retry_max_delay=timedelta(seconds=policies.notification_retry_max_seconds),
         ),
-        rate_limiter=create_rate_limiter(settings),
+        rate_limiter=create_rate_limiter(settings, policies),
+        policies=policies,
     )
 
 

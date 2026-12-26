@@ -8,19 +8,20 @@ from fastapi.testclient import TestClient
 from domainsmanager_api.main import create_app
 from domainsmanager_api.settings import Settings
 from domainsmanager_persistence.db import run_migrations
-from tests.database import sqlite_database
+from tests.database import seed_global_settings, sqlite_database
 
 
 async def make_client(tmp_path: Path) -> TestClient:
     database = tmp_path / "domains-api.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
     settings = Settings(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
     )
     return TestClient(create_app(settings))
 
@@ -234,14 +235,15 @@ async def test_domain_stats_and_lifecycle_filters_keep_expired_separate(
     tmp_path: Path,
 ) -> None:
     database = tmp_path / "domains-api.db"
-    await run_migrations(sqlite_database(database))
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
     settings = Settings(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
     )
     client = TestClient(create_app(settings))
     now = datetime.now(UTC)

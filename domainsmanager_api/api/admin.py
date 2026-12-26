@@ -24,6 +24,7 @@ from domainsmanager_api.global_setting_registry import (
 )
 from domainsmanager_api.notifier import send_test_email
 from domainsmanager_api.operations import collect_operational_metrics
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.schemas.admin import (
     AdminSessionPageResponse,
     AdminSessionResponse,
@@ -88,11 +89,10 @@ GLOBAL_SETTING_KEY = "successful_refresh_ttl_seconds"
 async def test_email(
     body: TestEmailRequest,
     _: AdminUserDependency,
-    settings: RuntimeSettingsDependency,
     resources: ResourcesDependency,
 ) -> TestEmailResponse:
     try:
-        await send_test_email(str(body.email), settings, resources.sessions)
+        await send_test_email(str(body.email), resources.sessions)
     except Exception as error:
         raise HTTPException(
             status_code=422,
@@ -211,7 +211,7 @@ async def valid_runtime_setting_combination(
     }
     overrides[key] = value
     try:
-        settings.__class__.model_validate({**settings.model_dump(), **overrides})
+        RuntimePolicies.model_validate({**RuntimePolicies().model_dump(), **overrides})
     except ValidationError:
         return False
     return True

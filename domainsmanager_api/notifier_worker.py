@@ -12,6 +12,7 @@ from domainsmanager_api.component_logging import (
     wait_or_stop,
 )
 from domainsmanager_api.resources import Resources, create_resources
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings, get_settings
 from domainsmanager_api.worker import default_worker_id
 from domainsmanager_persistence.db import run_migrations
@@ -33,8 +34,11 @@ async def run(
 ) -> None:
     effective = settings or get_settings()
     resources = await resource_factory(effective)
-    if isinstance(resources, Resources):
-        effective = await resources.reload_global_policies()
+    policies = (
+        await resources.reload_global_policies()
+        if isinstance(resources, Resources)
+        else RuntimePolicies()
+    )
     stopped = stop or Event()
     cleanup_signals = install_shutdown_signals(stopped) if stop is None else None
     worker_id = default_worker_id()
@@ -43,7 +47,7 @@ async def run(
         while not stopped.is_set():
             try:
                 if isinstance(resources, Resources):
-                    effective = await resources.reload_global_policies()
+                    policies = await resources.reload_global_policies()
                 delivered = await run_component_cycle(
                     "notifier", worker_id, resources.notifier.run_once(worker_id)
                 )
@@ -53,7 +57,7 @@ async def run(
                 await wait_or_stop(
                     stopped,
                     error_backoff_seconds(
-                        effective.notification_worker_poll_interval_seconds,
+                        policies.notification_worker_poll_interval_seconds,
                         consecutive_errors,
                     ),
                 )
@@ -61,7 +65,7 @@ async def run(
             if not delivered:
                 await wait_or_stop(
                     stopped,
-                    effective.notification_worker_poll_interval_seconds,
+                    policies.notification_worker_poll_interval_seconds,
                 )
     finally:
         if cleanup_signals is not None:

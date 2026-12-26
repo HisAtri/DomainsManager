@@ -17,9 +17,12 @@ from tests.postgres import clean_project_schema, postgres_database
 @pytest.mark.api
 @pytest.mark.integration
 async def test_fastapi_authentication_flow_against_postgresql() -> None:
+    from tests.database import seed_global_settings
+
     database = postgres_database()
     await clean_project_schema(database)
     await run_migrations(database)
+    await seed_global_settings(database, registration_enabled=True)
     values = database.model_dump()
     settings = Settings(
         _env_file=None,
@@ -34,7 +37,6 @@ async def test_fastapi_authentication_flow_against_postgresql() -> None:
         database_max_overflow=0,
         jwt_secret_key="x",
         refresh_token_pepper="y",
-        registration_enabled=True,
         bootstrap_admin_username="postgres-admin",
         bootstrap_admin_password="123456",
     )

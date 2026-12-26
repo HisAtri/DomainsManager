@@ -16,7 +16,7 @@ from domainsmanager_api.email_renderer import (
     render_verification_email,
 )
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
-from domainsmanager_api.settings import Settings
+from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_application.notifications import (
     NotificationDeliveryFailure,
     NotificationDeliveryResult,
@@ -34,8 +34,8 @@ LEGACY_SMTP_KEYS = frozenset({"smtp_starttls"})
 
 
 async def delivery_settings(
-    defaults: Settings, sessions: async_sessionmaker[AsyncSession]
-) -> Settings:
+    sessions: async_sessionmaker[AsyncSession],
+) -> RuntimePolicies:
     async with sessions() as session:
         rows = {
             row.key: row.value
@@ -66,15 +66,14 @@ async def delivery_settings(
             values[key] = raw
         else:
             values[key] = raw or None
-    return defaults.model_copy(update=values)
+    return RuntimePolicies.model_validate({**RuntimePolicies().model_dump(), **values})
 
 
 async def deliver(
     message: OutboxMessage,
-    settings: Settings,
     sessions: async_sessionmaker[AsyncSession],
 ) -> NotificationDeliveryResult:
-    settings = await delivery_settings(settings, sessions)
+    policies = await delivery_settings(sessions)
     if message.channel == "webhook":
         url = message.channel_config.get("webhook_url")
         if not isinstance(url, str):
@@ -86,11 +85,11 @@ async def deliver(
         try:
             async with (
                 httpx.AsyncClient(
-                    proxy=settings.webhook_proxy_url or None,
+                    proxy=policies.webhook_proxy_url or None,
                     trust_env=False,
                     verify=True,
                     follow_redirects=False,
-                    timeout=settings.notification_delivery_timeout_seconds,
+                    timeout=policies.notification_delivery_timeout_seconds,
                 ) as client,
                 client.stream(
                     "POST",
@@ -150,23 +149,22 @@ async def deliver(
         )
     if message.channel != "email" or not message.recipient_email:
         raise ValueError("email notification has no recipient")
-    if not settings.smtp_enabled:
+    if not policies.smtp_enabled:
         raise NotificationDeliverySuppressed("SMTP service is disabled")
-    site_name = await _site_name(sessions, settings)
-    await asyncio.to_thread(_send_email, message, settings, site_name)
+    site_name = await _site_name(sessions)
+    await asyncio.to_thread(_send_email, message, policies, site_name)
     return NotificationDeliveryResult("success")
 
 
 async def send_verification_email(
     recipient: str,
     verification_url: str,
-    settings: Settings,
     sessions: async_sessionmaker[AsyncSession],
 ) -> None:
-    effective = await delivery_settings(settings, sessions)
+    effective = await delivery_settings(sessions)
     if not effective.smtp_enabled:
         raise NotificationDeliverySuppressed("SMTP service is disabled")
-    site_name = await _site_name(sessions, effective)
+    site_name = await _site_name(sessions)
     rendered = render_verification_email(
         site_name=site_name, verification_url=verification_url
     )
@@ -181,12 +179,12 @@ async def send_verification_email(
 
 
 async def send_test_email(
-    recipient: str, settings: Settings, sessions: async_sessionmaker[AsyncSession]
+    recipient: str, sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    effective = await delivery_settings(settings, sessions)
+    effective = await delivery_settings(sessions)
     if not effective.smtp_enabled:
         raise NotificationDeliverySuppressed("SMTP service is disabled")
-    site_name = await _site_name(sessions, effective)
+    site_name = await _site_name(sessions)
     rendered = render_notification_email(
         {"type": "email.test", "data": {"message": "SMTP configuration is working."}},
         site_name=site_name,
@@ -225,9 +223,7 @@ def _parse_retry_after(value: str | None) -> timedelta | None:
             return None
 
 
-async def _site_name(
-    sessions: async_sessionmaker[AsyncSession], settings: Settings
-) -> str:
+async def _site_name(sessions: async_sessionmaker[AsyncSession]) -> str:
     definition = GLOBAL_SETTING_BY_KEY["site_name"]
     async with sessions() as session:
         configured = await session.scalar(
@@ -236,11 +232,13 @@ async def _site_name(
     return (
         configured.strip()
         if configured and configured.strip()
-        else str(definition.default(settings))
+        else str(definition.default())
     )
 
 
-def _send_email(message: OutboxMessage, settings: Settings, site_name: str) -> None:
+def _send_email(
+    message: OutboxMessage, settings: RuntimePolicies, site_name: str
+) -> None:
     rendered = render_notification_email(message.payload, site_name=site_name)
     _send_rendered_email(
         message.recipient_email,
@@ -256,7 +254,7 @@ def _send_rendered_email(
     subject: str,
     text: str,
     html: str,
-    settings: Settings,
+    settings: RuntimePolicies,
 ) -> None:
     if not settings.smtp_host or not settings.smtp_from:
         raise ValueError("SMTP is not configured")
