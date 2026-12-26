@@ -164,5 +164,5 @@ WHOIS/RDAP 请求延迟和上游限流不适合占用普通 HTTP 请求，所以
 FastAPI 应用工厂、配置、资源生命周期、请求 ID、统一错误边界、健康检查，本地注册、登录、退出、
 Token 轮换、当前用户资料、改密和设置、用户域名 CRUD、刷新 Worker、Scheduler、Notifier、通知规则与
 投递历史，以及管理员用户和基础全局域名管理均已实现。管理员全局检查/统计、显式会话撤销、完整管理员
-后台设置页面、管理员用户详情/会话操作、全局域名详情操作、运行状态和安全审计查询已完成。OAuth Provider 集成、密码重置和 TOTP 在 M5。后续实现应以
+后台设置页面、管理员用户详情/会话操作、全局域名详情操作、管理端刷新任务查询（`GET /admin/tasks/{task_id}`）、运行状态和安全审计查询已完成。OAuth2（GitHub/LinuxDo）登录与账号绑定已完成。**密码重置（含管理员重置用户密码 `POST /admin/users/{user_id}/reset-password`，已在 `openapi.yaml` 中标记为 `x-status: planned` 保留追踪）和 TOTP 仍在 M5 实现计划内，尚未实现。**后续实现应以
 [openapi.yaml](openapi.yaml) 为行为基线，并在修改 HTTP 行为时同步更新规范和契约测试。

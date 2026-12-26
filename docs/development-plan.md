@@ -109,7 +109,7 @@ OpenAPI 同时包含已实现路由和后续阶段的预留契约。实际可用
 | M2 | 已完成 | 刷新任务、Worker 和检查历史 | M1 |
 | M3 | 已完成 | 定时调度和通知 | M2 |
 | M4 | 已完成 | 管理员用户、全局域名管理与全局运行配置中心 | 用户管理依赖 M1；刷新依赖 M2；配置中心依赖管理员授权与审计 |
-| M5 | 暂缓 | 密码重置、OAuth2 和 TOTP | M3、M4 |
+| M5 | 进行中 | 密码重置（含管理员重置密码 `POST /api/v1/admin/users/{user_id}/reset-password`）、OAuth2（已实现）和 TOTP | M3、M4 |
 | M6 | 进行中 | 生产化和数据治理 | 可并行推进，发布前完成 |
 
 ## 5. M0：契约与工程基线收敛
@@ -348,7 +348,7 @@ OpenAPI 同时包含已实现路由和后续阶段的预留契约。实际可用
 
 ## 10. M5：密码重置、OAuth2 与 TOTP
 
-**状态：** `暂缓`
+**状态：** `进行中`（OAuth2 已完成，密码重置与 TOTP 待实现）
 
 **前置依赖：** M3 的通知基础和 M4 的管理员能力。
 
@@ -359,6 +359,7 @@ OpenAPI 同时包含已实现路由和后续阶段的预留契约。实际可用
 ### 10.2 交付范围
 
 - 先补齐密码重置申请、一次性 Token 消费和通知契约，再创建持久化模型；
+- 实现 `POST /api/v1/admin/users/{user_id}/reset-password`（已在 `docs/api/openapi.yaml` 以 `x-status: planned` 预留，禁止遗漏或丢弃），仅触发一次性重置流程，响应不得包含明文密码或重置 Token，并写入安全审计；
 - 重置 Token 只保存摘要，具备过期、撤销和单次消费语义；
 - Provider 配置、外部身份和一次性 OAuth authorization state；
 - redirect URI 白名单、PKCE 和 OIDC nonce；
