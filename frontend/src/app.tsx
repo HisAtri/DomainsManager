@@ -507,20 +507,7 @@ export function App() {
         tokens
           ? api
               .me()
-              .then((next) => {
-                setUser(next);
-                if (next.role === "admin") {
-                  api
-                    .globalSettings()
-                    .then((items) => {
-                      const siteUrl = items.find((item) => item.key === "site_url");
-                      if (siteUrl && !siteUrl.value) {
-                        api.updateGlobalSetting("site_url", location.origin, siteUrl.version).catch(() => undefined);
-                      }
-                    })
-                    .catch(() => undefined);
-                }
-              })
+              .then((next) => setUser(next))
               .catch(() => api.setTokens(null))
           : undefined,
       )
@@ -3080,23 +3067,35 @@ function AdminUserDetail({
 }) {
   const [user, setUser] = useState(initial);
   const [email, setEmail] = useState(initial.email || "");
-  const [sessions, setSessions] = useState<AdminSession[] | null>(null);
+  const [sessionPage, setSessionPage] = useState(1);
+  const [sessionsData, setSessionsData] = useState<Page<AdminSession> | null>(null);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [detail, page] = await Promise.all([api.adminUser(initial.id), api.adminSessions(initial.id)]);
+      const detail = await api.adminUser(initial.id);
       setUser(detail);
       setEmail(detail.email || "");
-      setSessions(page.items);
     } catch (error) {
       onMessage(errorText(error), "error");
     }
   }, [initial.id, onMessage]);
 
+  const loadSessions = useCallback(async () => {
+    try {
+      setSessionsData(await api.adminSessions(initial.id, sessionPage, 20));
+    } catch (error) {
+      onMessage(errorText(error), "error");
+    }
+  }, [initial.id, sessionPage, onMessage]);
+
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    loadSessions();
+  }, [loadSessions]);
 
   async function saveEmail() {
     setSaving(true);
@@ -3114,7 +3113,11 @@ function AdminUserDetail({
 
   async function revoke(session: AdminSession) {
     const updated = await api.revokeAdminSession(user.id, session.id);
-    setSessions((items) => items?.map((item) => (item.id === updated.id ? updated : item)) ?? null);
+    setSessionsData((current) =>
+      current
+        ? { ...current, items: current.items.map((item) => (item.id === updated.id ? updated : item)) }
+        : null,
+    );
     onMessage("用户会话已撤销", "success");
   }
 
@@ -3144,6 +3147,12 @@ function AdminUserDetail({
             <b>{date(user.last_login_at)}</b>
           </div>
         </div>
+        {(user.banned_at || user.ban_reason) && (
+          <div className="form-error">
+            {user.banned_at ? `封禁时间：${date(user.banned_at)}` : "账号已封禁"}
+            {user.ban_reason ? ` · 原因：${user.ban_reason}` : ""}
+          </div>
+        )}
         <section className="admin-user-profile">
           <label className="field-label">
             邮箱地址
@@ -3159,35 +3168,58 @@ function AdminUserDetail({
             <b>登录会话</b>
             <small>撤销后不可恢复</small>
           </div>
-          {sessions === null ? (
+          {sessionsData === null ? (
             <Loading />
-          ) : sessions.length === 0 ? (
+          ) : sessionsData.items.length === 0 ? (
             <EmptyState icon={KeyRound} text="暂无会话" />
           ) : (
-            sessions.map((session) => (
-              <article className="history-row admin-session-row" key={session.id}>
-                <span>
-                  <b>{date(session.created_at)}</b>
-                  <small>最近使用 {date(session.last_seen_at)}</small>
-                  <small>
-                    {session.revoked_at ? `已撤销 · ${date(session.revoked_at)}` : `有效至 ${date(session.absolute_expires_at)}`}
-                  </small>
-                </span>
-                {session.revoked_at ? (
-                  <em>已撤销</em>
-                ) : (
-                  <ConfirmActionButton
-                    className="action-button danger-action"
-                    title="撤销这个会话？"
-                    description={`用户 ${user.username} 将无法再使用此会话访问系统。`}
-                    confirmLabel="撤销会话"
-                    onConfirm={() => revoke(session)}
+            <>
+              {sessionsData.items.map((session) => (
+                <article className="history-row admin-session-row" key={session.id}>
+                  <span>
+                    <b>{date(session.created_at)}</b>
+                    <small>最近使用 {date(session.last_seen_at)}</small>
+                    <small>
+                      {session.revoked_at ? `已撤销 · ${date(session.revoked_at)}` : `有效至 ${date(session.absolute_expires_at)}`}
+                    </small>
+                  </span>
+                  {session.revoked_at ? (
+                    <em>已撤销</em>
+                  ) : (
+                    <ConfirmActionButton
+                      className="action-button danger-action"
+                      title="撤销这个会话？"
+                      description={`用户 ${user.username} 将无法再使用此会话访问系统。`}
+                      confirmLabel="撤销会话"
+                      onConfirm={() => revoke(session)}
+                    >
+                      撤销
+                    </ConfirmActionButton>
+                  )}
+                </article>
+              ))}
+              {sessionsData.total > sessionsData.page_size && (
+                <div className="pagination">
+                  <button
+                    className="secondary"
+                    disabled={sessionPage === 1}
+                    onClick={() => setSessionPage(sessionPage - 1)}
                   >
-                    撤销
-                  </ConfirmActionButton>
-                )}
-              </article>
-            ))
+                    上一页
+                  </button>
+                  <span>
+                    第 {sessionPage} 页，共 {Math.ceil(sessionsData.total / sessionsData.page_size)} 页
+                  </span>
+                  <button
+                    className="secondary"
+                    disabled={sessionPage * sessionsData.page_size >= sessionsData.total}
+                    onClick={() => setSessionPage(sessionPage + 1)}
+                  >
+                    下一页
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
       </aside>
@@ -3429,7 +3461,21 @@ const auditTargetLabels: Record<string, string> = {
   session: "登录会话",
   domain: "域名",
   setting: "系统设置",
+  global_setting: "系统设置",
 };
+
+// 将日期选择器（YYYY-MM-DD）按浏览器本地时区起止时间换算为 ISO 时间戳，避免与 UTC 零点偏差。
+function localDateBoundary(value: string, endOfDay: boolean): string | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const boundary = endOfDay
+    ? new Date(year, month - 1, day, 23, 59, 59, 999)
+    : new Date(year, month - 1, day, 0, 0, 0, 0);
+  return Number.isNaN(boundary.getTime()) ? undefined : boundary.toISOString();
+}
 
 // 检查记录采用域名与用户名语义化检索，彻底隐藏内部 UUID 与底层异常文本。
 function AdminChecks({ onMessage }: { onMessage: Notify }) {
@@ -3452,8 +3498,8 @@ function AdminChecks({ onMessage }: { onMessage: Notify }) {
           outcome: outcome || undefined,
           domain_query: domainQuery.trim() || undefined,
           username: username.trim() || undefined,
-          checked_from: checkedFrom ? `${checkedFrom}T00:00:00Z` : undefined,
-          checked_to: checkedTo ? `${checkedTo}T23:59:59Z` : undefined,
+          checked_from: checkedFrom ? localDateBoundary(checkedFrom, false) : undefined,
+          checked_to: checkedTo ? localDateBoundary(checkedTo, true) : undefined,
         })
         .then((result) => {
           setData(result);
@@ -3791,8 +3837,8 @@ function AdminAuditEvents() {
           page_size: 20,
           event_type: eventType || undefined,
           actor_username: actorUsername.trim() || undefined,
-          occurred_from: from ? `${from}T00:00:00Z` : undefined,
-          occurred_to: to ? `${to}T23:59:59Z` : undefined,
+          occurred_from: from ? localDateBoundary(from, false) : undefined,
+          occurred_to: to ? localDateBoundary(to, true) : undefined,
         })
         .then((result) => {
           setData(result);
@@ -3967,6 +4013,27 @@ function AdminDomainDetail({
     load();
   }, [load]);
 
+  // 排队或执行中每 2 秒轮询管理员任务接口，终态后自动刷新详情与检查历史。
+  useEffect(() => {
+    if (!task || (task.status !== "queued" && task.status !== "running")) return;
+    const timer = setTimeout(async () => {
+      try {
+        setTask(await api.adminTask(task.id));
+      } catch (error) {
+        onMessage(errorText(error), "error");
+        setTask(null);
+      }
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [task, onMessage]);
+
+  useEffect(() => {
+    if (!task || task.status === "queued" || task.status === "running") return;
+    load();
+    const timer = setTimeout(() => setTask(null), 5000);
+    return () => clearTimeout(timer);
+  }, [task, load]);
+
   async function save(values: Partial<Pick<AdminDomain, "monitor_enabled" | "renewal_mode" | "notes">>) {
     setSaving(true);
     try {
@@ -3987,7 +4054,6 @@ function AdminDomainDetail({
 
   async function reloadResults() {
     await load();
-    // 管理端暂无跨用户任务查询接口，点击重新加载结果后清除临时排队态，避免强制刷新按钮永久禁用。
     setTask(null);
   }
 

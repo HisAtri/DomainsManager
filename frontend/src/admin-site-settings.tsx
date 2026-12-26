@@ -84,12 +84,23 @@ function TestEmailControl({ onMessage }: { onMessage: (message: string, tone: "s
 export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (message: string, tone: "success" | "error" | "info") => void; onDirtyChange: (dirty: boolean) => void }) {
   const [settings, setSettings] = useState<GlobalSetting[]>([]);
   const [draft, setDraft] = useState<Draft>({});
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [activeId, setActiveId] = useState("site");
-  const load = useCallback(() => api.globalSettings().then((items) => {
-    setSettings(items);
-    setDraft(Object.fromEntries(items.map((item) => [item.key, displayValue(item)])));
-  }).catch((error: unknown) => onMessage(error instanceof Error ? error.message : "设置加载失败", "error")), [onMessage]);
+  const load = useCallback(() => {
+    setLoading(true);
+    setLoadError(false);
+    return api.globalSettings().then((items) => {
+      setSettings(items);
+      setDraft(Object.fromEntries(items.map((item) => [item.key, displayValue(item)])));
+      setLoading(false);
+    }).catch((error: unknown) => {
+      setLoadError(true);
+      setLoading(false);
+      onMessage(error instanceof Error ? error.message : "设置加载失败", "error");
+    });
+  }, [onMessage]);
   useEffect(() => { load(); }, [load]);
   const runtimeGroup: SettingsGroup | null = useMemo(() => {
     const runtimeSettings = settings.filter((item) => item.group !== "站点信息" && item.group !== "页面配置" && item.group !== "安全设置" && item.group !== "第三方登录" && item.group !== NOTIFICATION_GROUP);
@@ -133,6 +144,17 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
   });
   const save = async () => {
     if (!dirty) return;
+    // 禁止空字符串在 Number("") 时被静默转换为 0 提交。
+    for (const item of dirtySettings) {
+      if (item.kind === "integer" || item.kind === "number") {
+        const raw = String(draft[item.key] ?? "").trim();
+        const parsed = Number(raw);
+        if (!raw || !Number.isFinite(parsed) || (item.kind === "integer" && !Number.isInteger(parsed))) {
+          onMessage(`「${item.label}」请输入有效的${item.kind === "integer" ? "整数" : "数字"}`, "error");
+          return;
+        }
+      }
+    }
     setSaving(true);
     try {
       const updated = await api.updateGlobalSettings(dirtySettings.map((item) => ({ key: item.key, version: item.version, value: apiValue(item, draft[item.key]) })));
@@ -147,5 +169,5 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
   return <div className="settings-route-shell picasso-settings"><aside className="settings-index" aria-label="系统设置分类"><div className="settings-index-title"><b>系统设置</b></div><nav>{groups.map((group) => { const Icon = group.icon; return <button key={group.id} className={group.id === activeGroup?.id ? "active" : ""} onClick={() => setActiveId(group.id)}><Icon size={16} aria-hidden="true" /><span>{group.title}</span></button>; })}</nav></aside><div className="settings-route-main"><header className="picasso-settings-head"><div><h1>{activeGroup?.title || "系统设置"}</h1><p>{activeGroup?.description}</p></div><div className="admin-settings-actions">{dirty && <span className="unsaved-indicator"><i />有未保存的修改</span>}<button className="primary" onClick={save} disabled={saving || !dirty}>{saving && <LoaderCircle className="spin" size={16} />}保存设置</button></div></header><section className="picasso-settings-form">{sections.map((section) => <section className="picasso-setting-section" key={section.title || "default"}>
     {section.title && <header className={section.enabledKey ? "oauth-provider-heading" : undefined}><h2>{section.title}</h2>{section.enabledKey && <Switch.Root className="switch" aria-label={`启用 ${section.title} 登录`} checked={Boolean(draft[section.enabledKey])} disabled={saving} onCheckedChange={(value) => change(section.enabledKey!, value)}><Switch.Thumb className="switch-thumb" /></Switch.Root>}</header>}
     {section.settings.some((setting) => RATE_LIMIT_KEYS.has(setting.key)) ? <RateLimitSettings settings={section.settings} draft={draft} onChange={change} /> : <div className="picasso-setting-list">{section.settings.map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div>}
-  </section>)}{activeGroup?.id === "notifications" && <TestEmailControl onMessage={onMessage} />}{!settings.length && <div className="empty">正在读取设置…</div>}</section></div></div>;
+  </section>)}{activeGroup?.id === "notifications" && <TestEmailControl onMessage={onMessage} />}{!settings.length && (loadError ? <div className="empty"><p>设置加载失败，请重试。</p><button type="button" className="secondary" onClick={load}>重新加载</button></div> : loading ? <div className="empty">正在读取设置…</div> : <div className="empty">暂无可配置设置</div>)}</section></div></div>;
 }

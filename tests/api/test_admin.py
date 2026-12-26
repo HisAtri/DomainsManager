@@ -545,3 +545,27 @@ async def test_admin_domain_patch_validates_if_match_empty_body_and_null_monitor
             client.get(f"/api/v1/admin/tasks/{task_id}", headers=owner).status_code
             == 403
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_list_users_matches_email_query(tmp_path: Path) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        admin = login(client, "admin")
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "mail-owner",
+                "password": "123456",
+                "email": "needle@example.com",
+            },
+        )
+        assert registered.status_code == 201
+        response = client.get(
+            "/api/v1/admin/users",
+            params={"query": "needle@example"},
+            headers=admin,
+        )
+        assert response.status_code == 200
+        assert [item["username"] for item in response.json()["items"]] == ["mail-owner"]

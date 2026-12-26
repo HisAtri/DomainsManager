@@ -601,7 +601,8 @@ async def list_users(
 ) -> AdminUserPageResponse:
     filters = []
     if query:
-        filters.append(AppUser.username.ilike(f"%{query}%"))
+        pattern = f"%{query}%"
+        filters.append(AppUser.username.ilike(pattern) | AppUser.email.ilike(pattern))
     if status == "active":
         filters.extend([AppUser.is_active.is_(True), AppUser.banned_at.is_(None)])
     elif status == "banned":
