@@ -281,6 +281,9 @@ function EmailVerificationPage() {
         <Brand />
         <h1>邮箱验证</h1>
         <p>{message}</p>
+        <button type="button" className="primary wide" onClick={() => { location.href = "/"; }}>
+          返回首页
+        </button>
       </section>
     </div>
   );
@@ -493,6 +496,11 @@ export function App() {
   }, [notify]);
 
   useEffect(() => {
+    // 邮箱验证页为匿名一次性落地页，跳过会话恢复以避免触发无关的 401 刷新与失效提示。
+    if (location.pathname.endsWith("/email/verify")) {
+      setReady(true);
+      return;
+    }
     api
       .restoreTokens()
       .then((tokens) =>
@@ -750,25 +758,51 @@ function PasswordField({
 
 function ImageCaptcha({
   operation,
+  generation,
   onChange,
 }: {
   operation: "login" | "register";
+  generation: number;
   onChange: (value: { token: string; answer: string } | null) => void;
 }) {
   const [challenge, setChallenge] = useState<{ image: string; token: string } | null>(null);
   const [answer, setAnswer] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const load = useCallback(() => {
     setAnswer("");
+    setLoading(true);
+    setLoadError(false);
     onChange(null);
-    api.captcha(operation).then(setChallenge, () => setChallenge(null));
+    api.captcha(operation).then(
+      (next) => {
+        setChallenge(next);
+        setLoading(false);
+      },
+      () => {
+        setChallenge(null);
+        setLoadError(true);
+        setLoading(false);
+      },
+    );
   }, [operation, onChange]);
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, generation]);
   useEffect(() => {
     onChange(challenge && answer.trim() ? { token: challenge.token, answer } : null);
   }, [answer, challenge, onChange]);
-  if (!challenge) return <div className="form-error">验证码加载失败，请刷新页面后重试。</div>;
+  if (loading && !challenge) return <div className="muted">正在加载验证码…</div>;
+  if (loadError || !challenge) {
+    return (
+      <div className="form-error">
+        验证码加载失败，
+        <button type="button" className="text-button" onClick={load}>
+          点击重试
+        </button>
+      </div>
+    );
+  }
   return (
     <label>
       图形验证码
@@ -780,7 +814,9 @@ function ImageCaptcha({
           placeholder="请输入图片字符"
           autoComplete="off"
         />
-        <img className="captcha-image" src={challenge.image} alt="图形验证码，点击更换" onClick={load} />
+        <button type="button" className="captcha-refresh" onClick={load} aria-label="刷新图形验证码">
+          <img className="captcha-image" src={challenge.image} alt="图形验证码" />
+        </button>
       </div>
     </label>
   );
@@ -800,6 +836,7 @@ function AuthScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [captcha, setCaptcha] = useState<{ token: string; answer: string } | null>(null);
+  const [captchaGeneration, setCaptchaGeneration] = useState(0);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
   const canRegister = siteConfig.registration_enabled;
@@ -834,6 +871,11 @@ function AuthScreen({
       );
     } catch (e) {
       setError(errorText(e));
+      if (siteConfig.anti_bot_mode === "image_captcha") {
+        // 挑战令牌一次性失效，提交失败后主动换图并清空答案，避免用户重复提交旧验证码。
+        setCaptcha(null);
+        setCaptchaGeneration((value) => value + 1);
+      }
       if (siteConfig.anti_bot_mode === "turnstile") {
         setTurnstileToken(null);
         setTurnstileGeneration((value) => value + 1);
@@ -862,7 +904,12 @@ function AuthScreen({
           {showRegister && (
             <label>
               邮箱
-              <input name="email" type="email" placeholder="name@example.com" />
+              <input
+                name="email"
+                type="email"
+                required={siteConfig.email_verification_enabled}
+                placeholder="name@example.com"
+              />
             </label>
           )}
           <label>
@@ -879,7 +926,11 @@ function AuthScreen({
             />
           </label>
           {siteConfig.anti_bot_mode === "image_captcha" && (
-            <ImageCaptcha operation={showRegister ? "register" : "login"} onChange={setCaptcha} />
+            <ImageCaptcha
+              operation={showRegister ? "register" : "login"}
+              generation={captchaGeneration}
+              onChange={setCaptcha}
+            />
           )}
           {siteConfig.anti_bot_mode === "turnstile" && (
             <TurnstileChallenge
@@ -1894,6 +1945,7 @@ function DomainDetail({
             <label htmlFor={`domain-notes-${domain.id}`}>备注</label>
             <textarea
               id={`domain-notes-${domain.id}`}
+              maxLength={5000}
               value={notesDraft}
               disabled={saving}
               onChange={(e) => setNotesDraft(e.target.value)}
@@ -2834,8 +2886,12 @@ function SettingsPage({
     if (profileBusy) return;
     setProfileBusy(true);
     try {
-      onUser(await api.updateMe(email));
-      onMessage("个人资料已保存", "success");
+      const next = await api.updateMe(email);
+      onUser(next);
+      onMessage(
+        next.pending_email ? "验证邮件已发送，请查收邮箱完成确认" : "个人资料已保存",
+        "success",
+      );
     } catch (error) {
       onMessage(errorText(error), "error");
     } finally {
@@ -4032,6 +4088,7 @@ function AdminDomainDetail({
             <label htmlFor={`admin-domain-notes-${domain.id}`}>备注</label>
             <textarea
               id={`admin-domain-notes-${domain.id}`}
+              maxLength={5000}
               disabled={saving || Boolean(domain.deleted_at)}
               value={notesDraft}
               onChange={(event) => setNotesDraft(event.target.value)}

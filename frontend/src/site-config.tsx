@@ -7,6 +7,7 @@ export const defaultSiteConfig: PublicSiteConfig = {
   revision: "default",
   registration_enabled: false,
   smtp_enabled: true,
+  email_verification_enabled: false,
   anti_bot_mode: "disabled",
   turnstile_site_key: "",
   site_name: "DomainsManager",

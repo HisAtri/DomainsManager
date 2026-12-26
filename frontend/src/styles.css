@@ -793,6 +793,9 @@ tbody tr:hover { background: var(--dm-soft); }
 
 .captcha-row { display: flex; gap: 8px; margin-top: 7px; align-items: center; }
 .captcha-row input { margin-top: 0; flex: 1; min-width: 0; }
+.captcha-refresh { padding: 0; border: 0; background: transparent; flex: 0 0 auto; border-radius: 7px; line-height: 0; cursor: pointer; }
+.captcha-refresh:focus-visible { outline: 3px solid var(--dm-focus); outline-offset: 2px; }
+.form-error .text-button { display: inline; padding: 0; color: inherit; text-decoration: underline; background: transparent; }
 .captcha-image { width: 118px; height: 40px; flex: 0 0 auto; border: 1px solid var(--dm-border-strong); border-radius: 7px; background: var(--dm-surface); object-fit: cover; cursor: pointer; }
 :root[data-theme="dark"] .captcha-image { border-color: var(--dm-border); background: var(--dm-raised); }
 .turnstile-challenge { min-height: 65px; margin-top: 12px; }

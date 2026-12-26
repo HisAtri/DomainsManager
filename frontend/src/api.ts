@@ -54,10 +54,12 @@ const errorMessages: Record<string, string> = {
 const validationMessages: Record<string, string> = {
   "body.email": "邮箱格式不正确。",
   "body.name": "域名格式不正确。",
+  "body.notes": "备注长度不能超过 5000 个字符。",
   "body.password": "密码长度需为 6 至 256 个字符。",
   "body.new_password": "新密码长度需为 6 至 256 个字符。",
   "body.reason": "封禁原因至少需 3 个字符。",
   "body.username": "用户名格式不正确。",
+  "body.webhook_url": "Webhook 地址格式不正确。",
 };
 
 const validationMessageTexts: Record<string, string> = {
