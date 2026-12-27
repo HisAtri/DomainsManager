@@ -569,3 +569,37 @@ async def test_admin_list_users_matches_email_query(tmp_path: Path) -> None:
         )
         assert response.status_code == 200
         assert [item["username"] for item in response.json()["items"]] == ["mail-owner"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_settings_endpoints_set_no_store_header(tmp_path: Path) -> None:
+    with await make_client(tmp_path) as client:
+        admin = login(client, "admin")
+        listed = client.get("/api/v1/admin/settings", headers=admin)
+        assert listed.status_code == 200
+        assert listed.headers["Cache-Control"] == "no-store"
+
+        batch = client.put(
+            "/api/v1/admin/settings",
+            headers=admin,
+            json={
+                "settings": [
+                    {
+                        "key": "smtp_password",
+                        "value": "secret-pass",
+                        "version": 0,
+                    }
+                ]
+            },
+        )
+        assert batch.status_code == 200
+        assert batch.headers["Cache-Control"] == "no-store"
+
+        single = client.put(
+            "/api/v1/admin/settings/smtp_password",
+            headers={**admin, "If-Match": "1"},
+            json={"value": "secret-pass-2"},
+        )
+        assert single.status_code == 200
+        assert single.headers["Cache-Control"] == "no-store"

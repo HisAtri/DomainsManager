@@ -347,10 +347,12 @@ async def update_refresh_policy(
     operation_id="listGlobalSettings",
 )
 async def list_global_settings(
+    response: Response,
     _: AdminUserDependency,
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: RuntimeSettingsDependency,
 ) -> list[GlobalSettingResponse]:
+    response.headers["Cache-Control"] = "no-store"
     rows = {
         row.key: row
         for row in (
@@ -375,6 +377,7 @@ async def list_global_settings(
     operation_id="updateGlobalSettings",
 )
 async def update_global_settings(
+    response: Response,
     body: GlobalSettingBatchPatch,
     admin: AdminUserDependency,
     context: AuthContextDependency,
@@ -382,6 +385,7 @@ async def update_global_settings(
     settings: RuntimeSettingsDependency,
     resources: ResourcesDependency,
 ) -> list[GlobalSettingResponse]:
+    response.headers["Cache-Control"] = "no-store"
     items = {item.key: item for item in body.settings}
     if len(items) != len(body.settings):
         raise HTTPException(
@@ -617,6 +621,7 @@ async def delete_anti_bot_escape(
     operation_id="updateGlobalSetting",
 )
 async def update_global_setting(
+    response: Response,
     key: str,
     body: GlobalSettingPatch,
     admin: AdminUserDependency,
@@ -626,6 +631,7 @@ async def update_global_setting(
     resources: ResourcesDependency,
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> GlobalSettingResponse:
+    response.headers["Cache-Control"] = "no-store"
     definition = GLOBAL_SETTING_BY_KEY.get(key)
     if definition is None:
         not_found()
