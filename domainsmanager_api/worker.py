@@ -54,16 +54,6 @@ async def run(
                     worker_id,
                     exc_info=True,
                 )
-            try:
-                await run_component_cycle(
-                    "worker", worker_id, resources.scheduler.spread_overdue()
-                )
-            except Exception:
-                logging.getLogger(__name__).warning(
-                    "Startup overdue spread failed for worker %s",
-                    worker_id,
-                    exc_info=True,
-                )
         while not effective_stop.is_set():
             try:
                 if isinstance(resources, Resources):

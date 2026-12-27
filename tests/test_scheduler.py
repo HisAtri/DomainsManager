@@ -248,6 +248,105 @@ async def test_scheduler_spreads_restart_backlog_and_delays_scheduled_task(
 
 
 @pytest.mark.asyncio
+async def test_spread_overdue_ignores_freshly_queued_scheduled_tasks(
+    tmp_path: Path,
+) -> None:
+    database = sqlite_database(tmp_path / "scheduler-fresh.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 9, 6, tzinfo=UTC)
+    user_id, domain_id = uuid4(), uuid4()
+    try:
+        async with factory() as uow:
+            await uow.users.add(
+                UserRecord(
+                    id=user_id,
+                    username="fresh-user",
+                    username_normalized="fresh-user",
+                    password_hash="hash",
+                    email=None,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    banned_at=None,
+                    password_changed_at=now,
+                    last_login_at=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await uow.domains.add(
+                ManagedDomainRecord(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="fresh.com",
+                    name_unicode="fresh.com",
+                    registrable_domain="fresh.com",
+                    public_suffix="com",
+                    tld="com",
+                    monitor_enabled=True,
+                    renewal_mode=None,
+                    notes=None,
+                    expires_at=None,
+                    last_check_at=None,
+                    last_outcome=None,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                    deleted_at=None,
+                )
+            )
+            await uow.tasks.add(
+                RefreshTaskRecord(
+                    id=uuid4(),
+                    user_id=user_id,
+                    domain_id=domain_id,
+                    domain_name="fresh.com",
+                    status="queued",
+                    force_refresh=False,
+                    attempt_count=0,
+                    created_at=now - timedelta(seconds=30),
+                    updated_at=now - timedelta(seconds=30),
+                    started_at=None,
+                    completed_at=None,
+                    check_id=None,
+                    error_code=None,
+                    error_message=None,
+                    available_at=now - timedelta(seconds=30),
+                    origin="scheduled",
+                ),
+                "schedule:fresh",
+                "fingerprint",
+                now + timedelta(days=7),
+            )
+            await uow.commit()
+        async with engine.begin() as connection:
+            await connection.execute(
+                update(ManagedDomain)
+                .where(ManagedDomain.id == domain_id)
+                .values(next_check_at=now + timedelta(days=7))
+            )
+
+        scheduler = DomainSchedulerService(
+            unit_of_work=factory,
+            clock=lambda: now,
+            policy=SchedulerPolicy(check_interval=timedelta(days=7), batch_size=100),
+            random_offset_seconds=lambda upper: upper,
+        )
+        assert await scheduler.spread_overdue() == 0
+        async with engine.connect() as connection:
+            available_at = await connection.scalar(
+                select(DomainRefreshTask.available_at).where(
+                    DomainRefreshTask.managed_domain_id == domain_id
+                )
+            )
+        assert available_at == (now - timedelta(seconds=30)).replace(tzinfo=None)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_scheduler_enqueues_expiration_warnings_independent_of_refresh_interval(
     tmp_path: Path,
 ) -> None:

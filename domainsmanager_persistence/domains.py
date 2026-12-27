@@ -338,6 +338,9 @@ class SqlAlchemyDomainRepository:
         limit: int,
         offset_seconds: Callable[[int], int],
     ) -> int:
+        # 仅打散真正积压超过宽限期的逾期任务，避免调度器启动时把刚正常入队的任务推迟至数天后。
+        grace = min(timedelta(minutes=5), interval / 2)
+        overdue_before = now - grace
         rows = (
             (
                 await self._session.execute(
@@ -346,18 +349,19 @@ class SqlAlchemyDomainRepository:
                         ManagedDomain.monitor_enabled.is_(True),
                         ManagedDomain.deleted_at.is_(None),
                         or_(
-                            ManagedDomain.next_check_at <= now,
+                            ManagedDomain.next_check_at <= overdue_before,
                             exists().where(
                                 DomainRefreshTask.managed_domain_id == ManagedDomain.id,
                                 DomainRefreshTask.origin == "scheduled",
                                 or_(
                                     and_(
                                         DomainRefreshTask.status == "queued",
-                                        DomainRefreshTask.available_at <= now,
+                                        DomainRefreshTask.available_at
+                                        <= overdue_before,
                                     ),
                                     and_(
                                         DomainRefreshTask.status == "running",
-                                        DomainRefreshTask.lease_until <= now,
+                                        DomainRefreshTask.lease_until <= overdue_before,
                                     ),
                                 ),
                             ),
