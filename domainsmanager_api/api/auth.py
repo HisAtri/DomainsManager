@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import smtplib
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
@@ -18,6 +20,10 @@ from domainsmanager_api.dependencies import (
 from domainsmanager_api.email_verification import begin as begin_email_verification
 from domainsmanager_api.email_verification import confirm as confirm_email_verification
 from domainsmanager_api.email_verification import (
+    prepare as prepare_email_verification,
+)
+from domainsmanager_api.email_verification import (
+    record_pending_email,
     resend_available,
     setting_values,
     validate_allowlist,
@@ -41,6 +47,7 @@ from domainsmanager_api.schemas.auth import (
     UserSettingsPatch,
 )
 from domainsmanager_application.auth import UserRecord
+from domainsmanager_application.notifications import NotificationDeliverySuppressed
 from domainsmanager_application.security import (
     InvalidPasswordError,
     InvalidUsernameError,
@@ -58,6 +65,7 @@ from domainsmanager_application.services import (
 )
 from domainsmanager_persistence.models import AppUser
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 AUTH_ERRORS = (
@@ -229,23 +237,35 @@ async def register(
         raise_auth_error(error)
     if verification_enabled and body.email is not None and site_url is not None:
         session_factory = request.app.state.resources.sessions
+        token, link = prepare_email_verification(site_url)
         async with session_factory() as session:
             try:
-                link = await begin_email_verification(
+                await send_verification_email(str(body.email), link, session_factory)
+            except (
+                ValueError,
+                NotificationDeliverySuppressed,
+                smtplib.SMTPException,
+                OSError,
+                TimeoutError,
+            ) as error:
+                # 账号已独立提交，若此时返回 500 会导致用户重试注册触发 409 用户名冲突；
+                # 因此降级为仅记录 pending_email（不消耗重发冷却）并正常返回登录态，引导用户稍后重发。
+                logger.warning(
+                    "Failed to send verification email during registration for user %s: %s",
+                    result.user.id,
+                    error,
+                )
+                await record_pending_email(
+                    session, user_id=result.user.id, email=str(body.email)
+                )
+            else:
+                await begin_email_verification(
                     session,
                     user_id=result.user.id,
                     email=str(body.email),
                     site_url=site_url,
+                    token=token,
                 )
-                await send_verification_email(str(body.email), link, session_factory)
-            except ValueError as error:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "code": "email_verification_configuration_error",
-                        "message": "email verification is currently unavailable",
-                    },
-                ) from error
             result = AuthenticationResult(
                 user=await auth.get_user(result.user.id), tokens=result.tokens
             )
@@ -380,14 +400,11 @@ async def update_me(
     if bool(config["email_verification_enabled"]) and request.email is not None:
         validate_allowlist(str(request.email), str(config["email_domain_allowlist"]))
         try:
-            link = await begin_email_verification(
-                session,
-                user_id=current.user.id,
-                email=str(request.email),
-                site_url=validate_site_url(str(config["site_url"])),
-            )
+            site_url = validate_site_url(str(config["site_url"]))
+            token, link = prepare_email_verification(site_url)
+            # 先发信、成功后再写入 challenge 与 pending_email，防止发信失败时清空已验证状态或消耗重发冷却。
             await send_verification_email(str(request.email), link, resources.sessions)
-        except ValueError as error:
+        except (ValueError, NotificationDeliverySuppressed) as error:
             # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
             raise HTTPException(
                 status_code=422,
@@ -396,6 +413,21 @@ async def update_me(
                     "message": "email verification is currently unavailable",
                 },
             ) from error
+        except (smtplib.SMTPException, OSError, TimeoutError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "email_verification_delivery_failed",
+                    "message": "failed to send verification email, please try again later",
+                },
+            ) from error
+        await begin_email_verification(
+            session,
+            user_id=current.user.id,
+            email=str(request.email),
+            site_url=site_url,
+            token=token,
+        )
         return user_response(await auth.get_user(current.user.id))
     try:
         user = await auth.update_profile(
@@ -454,14 +486,10 @@ async def resend_email_verification(
         )
     config = await setting_values(session, settings)
     try:
-        link = await begin_email_verification(
-            session,
-            user_id=user.id,
-            email=user.pending_email,
-            site_url=validate_site_url(str(config["site_url"])),
-        )
+        site_url = validate_site_url(str(config["site_url"]))
+        token, link = prepare_email_verification(site_url)
         await send_verification_email(user.pending_email, link, resources.sessions)
-    except ValueError as error:
+    except (ValueError, NotificationDeliverySuppressed) as error:
         # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
         raise HTTPException(
             status_code=422,
@@ -470,6 +498,21 @@ async def resend_email_verification(
                 "message": "email verification is currently unavailable",
             },
         ) from error
+    except (smtplib.SMTPException, OSError, TimeoutError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "email_verification_delivery_failed",
+                "message": "failed to send verification email, please try again later",
+            },
+        ) from error
+    await begin_email_verification(
+        session,
+        user_id=user.id,
+        email=user.pending_email,
+        site_url=site_url,
+        token=token,
+    )
     return EmailVerificationResponse(status="pending", pending_email=user.pending_email)
 
 

@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -37,6 +38,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        raw_workers = os.environ.get("DOMAINSMANAGER_WORKERS") or os.environ.get(
+            "WEB_CONCURRENCY"
+        )
+        try:
+            configured_workers = int(raw_workers) if raw_workers else 1
+        except ValueError:
+            configured_workers = 1
+        # 即使绕过 cli.py 直接通过 uvicorn --workers 启动，也阻止多 Worker 使用内存限流后端。
+        if configured_workers > 1 and effective_settings.rate_limit_backend == "memory":
+            raise RuntimeError(
+                "DOMAINSMANAGER_RATE_LIMIT_BACKEND=redis must be configured "
+                "when running multiple API workers."
+            )
         if effective_settings.migrate_on_startup:
             from domainsmanager_persistence.db import run_migrations
 

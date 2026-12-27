@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_api.api.domains import parse_if_match
@@ -77,8 +78,10 @@ from domainsmanager_persistence.models import (
     AuthRefreshToken,
     AuthSession,
     DomainCheck,
+    DomainRefreshTask,
     GlobalSetting,
     ManagedDomain,
+    NotificationOutbox,
     SecurityAuditEvent,
 )
 
@@ -390,8 +393,10 @@ async def update_global_settings(
         ).scalars()
     }
     try:
-        settings.__class__.model_validate(
-            {**settings.model_dump(), **current, **overrides}
+        # 批量更新必须使用 RuntimePolicies 校验完整业务策略组合，
+        # Settings 设有 extra="ignore" 不会校验业务策略跨字段约束。
+        RuntimePolicies.model_validate(
+            {**RuntimePolicies().model_dump(), **current, **overrides}
         )
     except ValidationError as error:
         raise HTTPException(
@@ -417,12 +422,29 @@ async def update_global_settings(
             session.add(setting)
             rows[key] = setting
         else:
-            (
-                setting.value,
-                setting.version,
-                setting.updated_by_user_id,
-                setting.updated_at,
-            ) = stored, setting.version + 1, admin.user.id, now
+            # 使用条件 UPDATE 强制版本围栏，避免并发请求在读后写窗口互相覆盖（lost update）。
+            updated = await session.execute(
+                update(GlobalSetting)
+                .where(
+                    GlobalSetting.key == key,
+                    GlobalSetting.version == item.version,
+                )
+                .values(
+                    value=stored,
+                    version=item.version + 1,
+                    updated_by_user_id=admin.user.id,
+                    updated_at=now,
+                )
+            )
+            if updated.rowcount != 1:
+                await session.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "version_conflict",
+                        "message": "setting has changed",
+                    },
+                )
         event_type = "admin.global_setting_updated"
         session.add(
             SecurityAuditEvent(
@@ -436,15 +458,22 @@ async def update_global_settings(
                 occurred_at=now,
             )
         )
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "version_conflict", "message": "setting has changed"},
+        ) from error
     await resources.reload_global_policies()
     rows = {
         row.key: row
         for row in (
             await session.execute(
-                select(GlobalSetting).where(
-                    GlobalSetting.key.in_(GLOBAL_SETTING_BY_KEY)
-                )
+                select(GlobalSetting)
+                .where(GlobalSetting.key.in_(GLOBAL_SETTING_BY_KEY))
+                .execution_options(populate_existing=True)
             )
         ).scalars()
     }
@@ -513,13 +542,25 @@ async def update_global_setting(
             updated_at=now,
         )
         session.add(setting)
+        new_version = 1
     else:
-        (
-            setting.value,
-            setting.version,
-            setting.updated_by_user_id,
-            setting.updated_at,
-        ) = stored_value, version + 1, admin.user.id, now
+        updated = await session.execute(
+            update(GlobalSetting)
+            .where(GlobalSetting.key == key, GlobalSetting.version == version)
+            .values(
+                value=stored_value,
+                version=version + 1,
+                updated_by_user_id=admin.user.id,
+                updated_at=now,
+            )
+        )
+        if updated.rowcount != 1:
+            await session.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "version_conflict", "message": "setting has changed"},
+            )
+        new_version = version + 1
     session.add(
         SecurityAuditEvent(
             id=uuid4(),
@@ -530,14 +571,22 @@ async def update_global_setting(
             event_metadata={
                 "key": key,
                 "old_version": version,
-                "new_version": setting.version,
+                "new_version": new_version,
             },
             occurred_at=now,
         )
     )
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "version_conflict", "message": "setting has changed"},
+        ) from error
     await resources.reload_global_policies()
-    return setting_response(definition, setting, definition.default(settings))
+    refreshed = await session.get(GlobalSetting, key, populate_existing=True)
+    return setting_response(definition, refreshed, definition.default(settings))
 
 
 def not_found() -> None:
@@ -1476,6 +1525,34 @@ async def delete_domain_as_admin(
             domain.updated_at,
             domain.version,
         ) = now, admin.user.id, now, domain.version + 1
+        # 与用户侧软删除保持一致：同步结束排队中的刷新任务并跳过待投递通知，避免遗留僵尸任务与误发通知。
+        await session.execute(
+            update(DomainRefreshTask)
+            .where(
+                DomainRefreshTask.managed_domain_id == domain_id,
+                DomainRefreshTask.status == "queued",
+            )
+            .values(
+                status="info",
+                result_code="domain_deleted",
+                result_message="Domain was deleted before refresh started",
+                completed_at=now,
+                updated_at=now,
+            )
+        )
+        await session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.managed_domain_id == domain_id,
+                NotificationOutbox.status == "pending",
+            )
+            .values(
+                status="skipped",
+                outcome="suppressed",
+                last_error="Domain was deleted before notification delivery",
+                updated_at=now,
+            )
+        )
         session.add(
             SecurityAuditEvent(
                 id=uuid4(),

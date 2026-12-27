@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from domainsmanager_api.settings import get_settings
@@ -16,10 +16,15 @@ from domainsmanager_persistence.db import create_engine, create_session_factory
 from domainsmanager_persistence.models import (
     AuthRefreshToken,
     AuthSession,
+    DomainCheck,
     DomainRefreshTask,
+    EmailVerificationChallenge,
     IdempotencyRecord,
+    LookupCacheHead,
+    LookupRecord,
     LookupRefreshLease,
     NotificationOutbox,
+    OAuthAuthorizationAttempt,
     SecurityAuditEvent,
 )
 
@@ -31,9 +36,13 @@ TARGETS = (
     "notifications",
     "audit",
     "leases",
+    "email_verifications",
+    "oauth_attempts",
+    "checks",
+    "lookup_records",
 )
 TERMINAL_TASK_STATUSES = ("success", "info", "warning", "failed")
-TERMINAL_NOTIFICATION_STATUSES = ("sent", "dead_letter")
+TERMINAL_NOTIFICATION_STATUSES = ("sent", "dead_letter", "skipped")
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +70,16 @@ def cleanup_statements(before: datetime) -> dict[str, object]:
         "notifications": NotificationOutbox.updated_at < before,
         "audit": SecurityAuditEvent.occurred_at < before,
         "leases": LookupRefreshLease.lease_until < before,
+        "email_verifications": EmailVerificationChallenge.expires_at < before,
+        "oauth_attempts": OAuthAuthorizationAttempt.expires_at < before,
+        # 仅清理不再被刷新任务引用的历史检查记录，避免破坏任务外键与结果溯源。
+        "checks": (DomainCheck.checked_at < before)
+        & ~exists().where(DomainRefreshTask.domain_check_id == DomainCheck.id)
+        & ~exists().where(DomainRefreshTask.source_check_id == DomainCheck.id),
+        # 仅清理已过期且不再被缓存头或检查记录引用的原始查询快照，控制存储无限增长。
+        "lookup_records": (LookupRecord.fresh_until < before)
+        & ~exists().where(LookupCacheHead.record_id == LookupRecord.id)
+        & ~exists().where(DomainCheck.lookup_record_id == LookupRecord.id),
     }
 
 
@@ -73,6 +92,10 @@ def cleanup_models() -> dict[str, type]:
         "notifications": NotificationOutbox,
         "audit": SecurityAuditEvent,
         "leases": LookupRefreshLease,
+        "email_verifications": EmailVerificationChallenge,
+        "oauth_attempts": OAuthAuthorizationAttempt,
+        "checks": DomainCheck,
+        "lookup_records": LookupRecord,
     }
 
 

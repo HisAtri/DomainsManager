@@ -77,17 +77,28 @@ def validate_allowlist(email: str, raw: str) -> None:
         )
 
 
+def prepare(site_url: str) -> tuple[str, str]:
+    """生成一次性验证令牌与链接，便于先发送邮件、成功后再落库，避免发信失败污染状态与冷却。"""
+    token = secrets.token_urlsafe(32)
+    return token, f"{site_url}/email/verify#token={token}"
+
+
 async def begin(
-    session: AsyncSession, *, user_id: UUID, email: str, site_url: str
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    email: str,
+    site_url: str,
+    token: str | None = None,
 ) -> str:
     now = datetime.now(UTC)
-    token = secrets.token_urlsafe(32)
+    effective_token = token or secrets.token_urlsafe(32)
     session.add(
         EmailVerificationChallenge(
             id=uuid4(),
             user_id=user_id,
             email=email,
-            token_hash=hashlib.sha256(token.encode()).hexdigest(),
+            token_hash=hashlib.sha256(effective_token.encode()).hexdigest(),
             created_at=now,
             expires_at=now + TOKEN_TTL,
         )
@@ -98,7 +109,20 @@ async def begin(
         .values(pending_email=email, email_verified_at=None, updated_at=now)
     )
     await session.commit()
-    return f"{site_url}/email/verify#token={token}"
+    return f"{site_url}/email/verify#token={effective_token}"
+
+
+async def record_pending_email(
+    session: AsyncSession, *, user_id: UUID, email: str
+) -> None:
+    """仅记录待验证邮箱而不创建挑战记录，供注册时发信失败后引导用户随时重发。"""
+    now = datetime.now(UTC)
+    await session.execute(
+        update(AppUser)
+        .where(AppUser.id == user_id)
+        .values(pending_email=email, email_verified_at=None, updated_at=now)
+    )
+    await session.commit()
 
 
 async def resend_available(session: AsyncSession, user_id: UUID) -> bool:

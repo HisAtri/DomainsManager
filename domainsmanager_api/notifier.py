@@ -148,11 +148,55 @@ async def deliver(
             retryable=status_code == 408 or 500 <= status_code < 600,
         )
     if message.channel != "email" or not message.recipient_email:
-        raise ValueError("email notification has no recipient")
+        raise NotificationDeliveryFailure(
+            "config_error",
+            "Email notification has no recipient",
+            retryable=False,
+        )
     if not policies.smtp_enabled:
         raise NotificationDeliverySuppressed("SMTP service is disabled")
     site_name = await _site_name(sessions)
-    await asyncio.to_thread(_send_email, message, policies, site_name)
+    try:
+        await asyncio.to_thread(_send_email, message, policies, site_name)
+    except ValueError as error:
+        raise NotificationDeliveryFailure(
+            "config_error",
+            str(error) or "SMTP is not configured",
+            retryable=False,
+        ) from error
+    except smtplib.SMTPAuthenticationError as error:
+        raise NotificationDeliveryFailure(
+            "auth_error",
+            "SMTP authentication failed",
+            retryable=False,
+        ) from error
+    except smtplib.SMTPRecipientsRefused as error:
+        codes = [code for code, _ in error.recipients.values()]
+        retryable = bool(codes) and all(400 <= code < 500 for code in codes)
+        raise NotificationDeliveryFailure(
+            "recipient_rejected",
+            "SMTP server rejected recipient address",
+            retryable=retryable,
+        ) from error
+    except smtplib.SMTPResponseException as error:
+        retryable = 400 <= error.smtp_code < 500
+        raise NotificationDeliveryFailure(
+            "smtp_error",
+            f"SMTP server returned {error.smtp_code}",
+            retryable=retryable,
+        ) from error
+    except ssl.SSLError as error:
+        raise NotificationDeliveryFailure(
+            "tls_error",
+            "SMTP TLS verification failed",
+            retryable=False,
+        ) from error
+    except (smtplib.SMTPException, OSError, TimeoutError) as error:
+        raise NotificationDeliveryFailure(
+            "network_error",
+            "SMTP delivery failed due to network error",
+            retryable=True,
+        ) from error
     return NotificationDeliveryResult("success")
 
 

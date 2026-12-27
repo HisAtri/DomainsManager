@@ -16,7 +16,7 @@ async def run(*, limit: int) -> int:
     await run_migrations(settings.database_config())
     resources = create_resources(settings)
     try:
-        return await resources.refresh_tasks.enqueue_expiration_backfill(limit=limit)
+        return await resources.tasks.enqueue_expiration_backfill(limit=limit)
     finally:
         await resources.close()
 

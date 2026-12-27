@@ -83,10 +83,12 @@ def _compact_replay_key(token_key: str) -> bytes | str:
 
 
 class MemoryRateLimitStore:
-    def __init__(self) -> None:
-        # 每个键各自记录窗口长度，避免短窗口策略清理时误把长窗口计数提前淘汰。
+    def __init__(self, *, max_entries: int = 100_000) -> None:
+        # 每个键各自记录窗口长度，避免短窗口策略清理时误把长窗口计数提前淘汰；
+        # 施加条目上限防止匿名接口被随机用户名/Cookie 洪泛导致 OOM。
         self._windows: dict[tuple[str, str, str], tuple[float, int, int]] = {}
         self._replay_buckets: dict[str, _DoubleWindowReplayBucket] = {}
+        self._max_entries = max(1, max_entries)
         self._last_cleanup = monotonic()
         self._lock = Lock()
 
@@ -96,6 +98,14 @@ class MemoryRateLimitStore:
     async def close(self) -> None:
         return None
 
+    def _prune_expired(self, now: float) -> None:
+        self._windows = {
+            item_key: item
+            for item_key, item in self._windows.items()
+            if now - item[0] < item[2]
+        }
+        self._last_cleanup = now
+
     async def consume(
         self, subject: str, policy: str, revision: str, quota: int, window_seconds: int
     ) -> tuple[bool, int]:
@@ -103,12 +113,7 @@ class MemoryRateLimitStore:
         key = (subject, policy, revision)
         with self._lock:
             if now - self._last_cleanup >= 60.0:
-                self._windows = {
-                    item_key: item
-                    for item_key, item in self._windows.items()
-                    if now - item[0] < item[2]
-                }
-                self._last_cleanup = now
+                self._prune_expired(now)
             started_at, count, stored_window = self._windows.get(
                 key, (now, 0, window_seconds)
             )
@@ -116,6 +121,11 @@ class MemoryRateLimitStore:
                 started_at, count, stored_window = now, 0, window_seconds
             limited = count >= quota
             if not limited:
+                if key not in self._windows and len(self._windows) >= self._max_entries:
+                    self._prune_expired(now)
+                    if len(self._windows) >= self._max_entries:
+                        # Python dict 保持插入顺序，清理过期键后仍满时淘汰最旧条目保证内存有界。
+                        del self._windows[next(iter(self._windows))]
                 self._windows[key] = (started_at, count + 1, window_seconds)
             retry_after = max(1, int(stored_window - (now - started_at)))
         return not limited, retry_after

@@ -29,6 +29,12 @@ def main() -> None:
             "DOMAINSMANAGER_JWT_SECRET_KEY and DOMAINSMANAGER_REFRESH_TOKEN_PEPPER "
             "must be configured when running multiple API workers."
         )
+    # 内存限流与防重放集合（PoW/CAPTCHA）仅存在于单进程内存中，多 Worker 下会造成配额放大与跨进程重放。
+    if workers > 1 and settings.rate_limit_backend == "memory":
+        raise SystemExit(
+            "DOMAINSMANAGER_RATE_LIMIT_BACKEND=redis must be configured "
+            "when running multiple API workers."
+        )
     uvicorn.run(
         "domainsmanager_api.main:app",
         host=settings.server_host,

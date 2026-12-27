@@ -2,10 +2,8 @@ import logging
 import secrets
 from dataclasses import dataclass, field
 from datetime import timedelta
-from pathlib import Path
 from time import monotonic
 
-from alembic.config import Config
 from alembic.script import ScriptDirectory
 from pydantic import SecretStr
 from sqlalchemy import func, select, text
@@ -39,6 +37,7 @@ from domainsmanager_persistence import (
     create_session_factory,
 )
 from domainsmanager_persistence.auth import SqlAlchemyUnitOfWorkFactory
+from domainsmanager_persistence.db import create_alembic_config
 from domainsmanager_persistence.models import GlobalSetting
 
 logger = logging.getLogger(__name__)
@@ -129,6 +128,7 @@ class Resources:
             str(latest_updated) if latest_updated is not None else None,
         )
         self._policies_checked_at = monotonic()
+        default_policies = RuntimePolicies().model_dump()
         overrides: dict[str, object] = {}
         for key, raw in rows.items():
             definition = GLOBAL_SETTING_BY_KEY[key]
@@ -138,11 +138,15 @@ class Resources:
                 overrides[key] = int(raw)
             elif definition.kind == "number":
                 overrides[key] = float(raw)
+            elif definition.kind == "string":
+                # 仅当策略模型中该字段默认为 None（如 smtp_host、webhook_proxy_url）时，
+                # 才将空字符串归一化为 None；不可空 str 字段保留 ""，避免保存空值后触发 Pydantic 校验崩溃。
+                overrides[key] = (
+                    raw or None if default_policies.get(key) is None else raw
+                )
             else:
                 overrides[key] = raw or None
-        effective = RuntimePolicies.model_validate(
-            {**RuntimePolicies().model_dump(), **overrides}
-        )
+        effective = RuntimePolicies.model_validate({**default_policies, **overrides})
         self.policies = effective
         self.auth._configuration = AuthConfiguration(
             registration_enabled=effective.registration_enabled,
@@ -191,7 +195,10 @@ class Resources:
 
     async def database_ready(self) -> bool:
         try:
-            config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+            # 复用 create_alembic_config 统一解析打包进 wheel 内的 alembic.ini，避免安装后硬编码仓库路径失效。
+            config = create_alembic_config(
+                self.settings.database_config().build_connection()
+            )
             heads = set(ScriptDirectory.from_config(config).get_heads())
             if len(heads) != 1:
                 return False
@@ -213,6 +220,7 @@ class Resources:
     async def close(self) -> None:
         await self.pow_pool.close()
         await self.rate_limiter.close()
+        await self.lookup.close()
         await self.engine.dispose()
 
 
