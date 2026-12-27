@@ -3129,11 +3129,16 @@ function SettingsPage({
 }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [warningDaysInput, setWarningDaysInput] = useState("");
-  const [email, setEmail] = useState(user.email || "");
+  const currentEmailValue = user.pending_email || user.email || "";
+  const [email, setEmail] = useState(currentEmailValue);
   const [profileBusy, setProfileBusy] = useState(false);
   const [defaultsBusy, setDefaultsBusy] = useState(false);
   const [resendBusy, setResendBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    setEmail(currentEmailValue);
+  }, [currentEmailValue]);
 
   useEffect(() => {
     if (!resendCooldown) return;
@@ -3204,7 +3209,7 @@ function SettingsPage({
     }
   };
 
-  const needsEmailVerification = Boolean(user.pending_email) || Boolean(user.email && !user.email_verified_at);
+  const emailDirty = email.trim() !== currentEmailValue;
 
   return (
     <div className="personal-settings-page">
@@ -3262,7 +3267,7 @@ function SettingsPage({
               </div>
             </div>
             <div className="personal-setting-actions">
-              <button className="primary" disabled={profileBusy} onClick={saveProfile}>
+              <button className="primary" disabled={profileBusy || !emailDirty} onClick={saveProfile}>
                 {profileBusy ? "保存中…" : "保存修改"}
               </button>
             </div>
