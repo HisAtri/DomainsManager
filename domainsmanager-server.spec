@@ -1,11 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_data_files
 
 a = Analysis(
     ['domainsmanager_api/server.py'],
     pathex=['.'],
     binaries=[],
-    datas=[('frontend/dist', 'domainsmanager_api/frontend'), ('alembic.ini', 'domainsmanager_persistence'), ('migrations', 'domainsmanager_persistence/migrations')],
+    datas=[
+        ('frontend/dist', 'domainsmanager_api/frontend'),
+        ('domainsmanager_api/email_templates', 'domainsmanager_api/email_templates'),
+        ('alembic.ini', 'domainsmanager_persistence'),
+        ('migrations', 'domainsmanager_persistence/migrations'),
+        *collect_data_files('captcha'),
+        *collect_data_files('tldextract'),
+    ],
     hiddenimports=['aiosqlite', 'asyncpg'],
     hookspath=[],
     hooksconfig={},
