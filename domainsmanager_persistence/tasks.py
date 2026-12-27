@@ -668,6 +668,12 @@ class SqlAlchemyTaskRepository:
             .scalars()
             .all()
         )
+        domain = await self._session.get(ManagedDomain, task.managed_domain_id)
+        domain_fields: dict[str, str] = {}
+        if domain is not None:
+            domain_fields["domain"] = domain.name_unicode
+            if domain.name_unicode != domain.name_ascii:
+                domain_fields["domain_ascii"] = domain.name_ascii
         smtp_enabled = await self._smtp_enabled()
         for rule in rules:
             if rule.channel == "email" and not smtp_enabled:
@@ -679,6 +685,7 @@ class SqlAlchemyTaskRepository:
                 event_type,
                 f"{rule.id}:{check.id}:{event_type}",
                 {
+                    **domain_fields,
                     "domain_id": str(task.managed_domain_id),
                     "check_id": str(check.id),
                     **(
@@ -719,6 +726,12 @@ class SqlAlchemyTaskRepository:
             .scalars()
             .all()
         )
+        domain = await self._session.get(ManagedDomain, task.managed_domain_id)
+        domain_fields: dict[str, str] = {}
+        if domain is not None:
+            domain_fields["domain"] = domain.name_unicode
+            if domain.name_unicode != domain.name_ascii:
+                domain_fields["domain_ascii"] = domain.name_ascii
         smtp_enabled = await self._smtp_enabled()
         for rule in rules:
             if rule.channel == "email" and not smtp_enabled:
@@ -735,6 +748,7 @@ class SqlAlchemyTaskRepository:
                     "domain.expiration_warning",
                     f"{rule.id}:{task.managed_domain_id}:{expires_at.date()}:{rule.days_before}",
                     {
+                        **domain_fields,
                         "domain_id": str(task.managed_domain_id),
                         "check_id": str(check.id),
                         "expires_at": expires_at.isoformat(),

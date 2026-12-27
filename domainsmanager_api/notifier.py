@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import smtplib
 import ssl
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
+from uuid import UUID
 
 import httpx
 from sqlalchemy import select
@@ -23,7 +25,7 @@ from domainsmanager_application.notifications import (
     NotificationDeliverySuppressed,
     OutboxMessage,
 )
-from domainsmanager_persistence.models import GlobalSetting
+from domainsmanager_persistence.models import GlobalSetting, ManagedDomain
 
 NOTIFICATION_CONFIGURATION_KEYS = frozenset(
     key
@@ -156,8 +158,9 @@ async def deliver(
     if not policies.smtp_enabled:
         raise NotificationDeliverySuppressed("SMTP service is disabled")
     site_name = await _site_name(sessions)
+    email_message = await _enrich_email_domain(message, sessions)
     try:
-        await asyncio.to_thread(_send_email, message, policies, site_name)
+        await asyncio.to_thread(_send_email, email_message, policies, site_name)
     except ValueError as error:
         raise NotificationDeliveryFailure(
             "config_error",
@@ -265,6 +268,36 @@ def _parse_retry_after(value: str | None) -> timedelta | None:
             return max(at - datetime.now(UTC), timedelta(0))
         except (TypeError, ValueError, OverflowError):
             return None
+
+
+async def _enrich_email_domain(
+    message: OutboxMessage, sessions: async_sessionmaker[AsyncSession]
+) -> OutboxMessage:
+    """兼容历史未写入 domain 字段的 Outbox 记录，发信前按 domain_id 补全可读域名。"""
+    data = message.payload.get("data")
+    if not isinstance(data, dict) or data.get("domain"):
+        return message
+    raw_domain_id = data.get("domain_id")
+    if not isinstance(raw_domain_id, str):
+        return message
+    try:
+        domain_id = UUID(raw_domain_id)
+    except ValueError:
+        return message
+    async with sessions() as session:
+        row = (
+            await session.execute(
+                select(ManagedDomain.name_unicode, ManagedDomain.name_ascii).where(
+                    ManagedDomain.id == domain_id
+                )
+            )
+        ).one_or_none()
+    if row is None:
+        return message
+    enriched_data = {**data, "domain": row.name_unicode}
+    if row.name_unicode != row.name_ascii:
+        enriched_data["domain_ascii"] = row.name_ascii
+    return replace(message, payload={**message.payload, "data": enriched_data})
 
 
 async def _site_name(sessions: async_sessionmaker[AsyncSession]) -> str:
