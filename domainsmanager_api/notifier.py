@@ -55,7 +55,8 @@ async def delivery_settings(
     for key, raw in rows.items():
         definition = GLOBAL_SETTING_BY_KEY.get(key)
         if definition is None:
-            if key == "smtp_starttls":
+            # 仅当新键 smtp_encryption 不存在时回退读取历史 smtp_starttls，避免扫描顺序随机覆盖新配置。
+            if key == "smtp_starttls" and "smtp_encryption" not in rows:
                 values["smtp_encryption"] = "starttls" if raw == "true" else "none"
             continue
         if definition.kind == "boolean":

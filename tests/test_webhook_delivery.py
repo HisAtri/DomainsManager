@@ -207,3 +207,46 @@ def test_smtp_unwraps_secret_password_and_verifies_tls_certificates(
     assert isinstance(tls_context, ssl.SSLContext)
     assert tls_context.verify_mode == ssl.CERT_REQUIRED
     assert tls_context.check_hostname is True
+
+
+@pytest.mark.asyncio
+async def test_legacy_smtp_starttls_does_not_override_explicit_smtp_encryption(
+    tmp_path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from domainsmanager_persistence.db import (
+        create_engine,
+        create_session_factory,
+        run_migrations,
+    )
+    from domainsmanager_persistence.models import GlobalSetting
+    from tests.database import sqlite_database
+
+    db = sqlite_database(tmp_path / "smtp-legacy.db")
+    await run_migrations(db)
+    engine = create_engine(db)
+    sessions = create_session_factory(engine)
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    try:
+        async with sessions.begin() as session:
+            session.add_all(
+                [
+                    GlobalSetting(
+                        key="smtp_encryption",
+                        value="ssl_tls",
+                        version=1,
+                        updated_at=now,
+                    ),
+                    GlobalSetting(
+                        key="smtp_starttls",
+                        value="true",
+                        version=1,
+                        updated_at=now,
+                    ),
+                ]
+            )
+        effective = await notifier.delivery_settings(sessions)
+        assert effective.smtp_encryption == "ssl_tls"
+    finally:
+        await engine.dispose()
