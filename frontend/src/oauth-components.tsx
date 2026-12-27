@@ -1,7 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { AlertCircle, CheckCircle2, Link2, LoaderCircle, RotateCw, Unlink2, X } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type { OAuthAccounts, OAuthAvailability, OAuthProvider, User } from "./types";
 import "./oauth.css";
 
@@ -18,16 +18,22 @@ function ProviderLogo({ provider }: { provider: OAuthProvider["key"] }) {
 
 function oauthActionMessage(error: unknown): string {
   // OAuth 操作只展示下一步可执行的信息，不能把服务端异常文本放进账户界面。
-  if (!(error instanceof Error) || !("code" in error)) return "操作没有完成，请稍后重试。";
-  switch (error.code) {
-    case "oauth_reauthentication_required":
-    case "oauth_session_changed": return "请重新登录后再修改关联账号。";
-    case "oauth_identity_in_use": return "这个第三方账号已关联其他用户。";
-    case "oauth_provider_already_linked": return "你已关联此平台的另一个账号，请先解除原关联。";
-    case "oauth_last_login_method": return "请先设置密码或关联另一种登录方式。";
-    case "oauth_provider_not_found": return "此登录方式暂不可用。";
-    default: return "操作没有完成，请稍后重试。";
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case "oauth_reauthentication_required":
+      case "oauth_session_changed": return "请重新登录后再修改关联账号。";
+      case "oauth_identity_in_use": return "这个第三方账号已关联其他用户。";
+      case "oauth_identity_not_found": return "未找到对应的第三方账号绑定。";
+      case "oauth_identity_changed": return "第三方账号状态已变化，请重新授权。";
+      case "oauth_provider_already_linked": return "你已关联此平台的另一个账号，请先解除原关联。";
+      case "oauth_last_login_method": return "请先设置密码或关联另一种登录方式。";
+      case "oauth_provider_not_found":
+      case "oauth_provider_disabled": return "此登录方式暂不可用。";
+      case "oauth_config_invalid": return "此登录方式配置异常，请联系管理员。";
+      default: return error.message;
+    }
   }
+  return "操作没有完成，请稍后重试。";
 }
 
 export function OAuthCallbackNotice({ authenticated }: { authenticated: boolean }) {
@@ -171,8 +177,7 @@ export function AccountPassword({ user, onUser, onMessage }: { user: User; onUse
     try {
       if (enabled) await api.changePassword(String(values.get("current_password")), password);
       else await api.setPassword(password);
-      // 修改密码会轮换会话凭据，通过现有刷新流程恢复内存中的访问令牌。
-      if (!await api.restoreTokens()) { location.reload(); return; }
+      // 后端已签发绑定最新 password_changed_at 的访问令牌并由 api.ts 写入内存，无需再触发一次冗余刷新轮换。
       onUser({ ...user, password_auth_enabled: true }); form.reset();
       onMessage(enabled ? "密码已更新，其他会话已被撤销" : "密码已设置，可使用用户名和密码登录", "success");
     } catch (error) { setError(errorText(error)); }
