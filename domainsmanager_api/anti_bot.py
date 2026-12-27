@@ -149,24 +149,20 @@ async def verify(
                     _fernet(request).decrypt((captcha_token or "").encode()).decode()
                 )
                 expires_at = int(data["e"])
-                if (
-                    data["o"] != operation
-                    or expires_at < now_ts
-                    or not secrets.compare_digest(
-                        data["a"], (captcha_answer or "").upper()
-                    )
-                ):
+                if data["o"] != operation or expires_at < now_ts:
                     reject()
             except (InvalidToken, ValueError, KeyError, TypeError):
                 reject()
                 return
-            # 原子消费单次验证码 jti，防止攻击者解一次验证码在 5 分钟内无限重放。
+            # 校验答案前即原子消费单次验证码 jti，答错一次立即作废，防止同一令牌在 TTL 内被无限猜解或重放。
             replay_key = str(
                 data.get("j")
                 or hashlib.sha256((captcha_token or "").encode("utf-8")).hexdigest()
             )
             ttl_seconds = max(1, expires_at - now_ts + 5)
             if not await rate_limiter.consume_once("captcha", replay_key, ttl_seconds):
+                reject()
+            if not secrets.compare_digest(data["a"], (captcha_answer or "").upper()):
                 reject()
         else:
             # 图形验证码模式下，新增与刷新域名继续使用 PoW 作为无感校验方案。

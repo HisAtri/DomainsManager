@@ -748,3 +748,47 @@ async def test_pow_and_captcha_reuse_policy_cache_without_per_key_queries(
             event.remove(sync_engine, "before_cursor_execute", on_before_execute)
 
         assert statements == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_image_captcha_token_is_consumed_on_wrong_answer(tmp_path: Path) -> None:
+    import json
+
+    from domainsmanager_api.anti_bot import _fernet
+
+    client = await make_client(tmp_path)
+    with client:
+        enable_pow(client)
+        pow_header = solve_pow(client, "captcha")
+        issued = client.get(
+            "/api/v1/anti-bot/captcha?operation=login",
+            headers={"X-PoW-Payload": pow_header},
+        )
+        assert issued.status_code == 200
+        token = issued.json()["token"]
+        fake_req = type("Req", (), {"app": client.app})()
+        answer = json.loads(_fernet(fake_req).decrypt(token.encode()).decode())["a"]  # type: ignore[arg-type]
+
+        wrong = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "pow-admin",
+                "password": "123456",
+                "captcha_token": token,
+                "captcha_answer": "WRONG",
+            },
+        )
+        assert wrong.status_code == 422
+
+        # 同一令牌答错一次后已作废，即使随后提交正确答案也必须被拒绝。
+        replayed = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "pow-admin",
+                "password": "123456",
+                "captcha_token": token,
+                "captcha_answer": answer,
+            },
+        )
+        assert replayed.status_code == 422
