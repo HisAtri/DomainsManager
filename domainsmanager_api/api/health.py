@@ -29,7 +29,7 @@ async def live() -> HealthStatus:
     "/ready",
     response_model=HealthStatus,
     operation_id="getReadiness",
-    responses={503: {"description": "Database is unavailable"}},
+    responses={503: {"description": "Service dependencies are unavailable"}},
 )
 async def ready(
     request: Request,
@@ -41,5 +41,13 @@ async def ready(
             status_code=503,
             code="service_unavailable",
             message="Database is unavailable",
+        )
+    rate_limiter = getattr(resources, "rate_limiter", None)
+    if rate_limiter is not None and not await rate_limiter.is_ready():
+        return error_response(
+            request,
+            status_code=503,
+            code="service_unavailable",
+            message="Rate limit store is unavailable",
         )
     return HealthStatus()

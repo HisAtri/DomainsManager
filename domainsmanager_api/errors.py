@@ -6,6 +6,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from domainsmanager_api.rate_limit import RateLimitBackendUnavailableError
+
 logger = logging.getLogger(__name__)
 
 
@@ -68,6 +70,23 @@ def install_exception_handlers(app: FastAPI) -> None:
         if error.headers:
             response.headers.update(error.headers)
         return response
+
+    @app.exception_handler(RateLimitBackendUnavailableError)
+    async def handle_rate_limit_backend_unavailable(
+        request: Request,
+        error: RateLimitBackendUnavailableError,
+    ) -> JSONResponse:
+        logger.warning(
+            "Rate limit backend unavailable: %s",
+            error,
+            extra={"request_id": request.state.request_id},
+        )
+        return error_response(
+            request,
+            status_code=503,
+            code="service_unavailable",
+            message="Rate limit store is unavailable",
+        )
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(

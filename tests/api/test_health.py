@@ -157,5 +157,67 @@ def test_startup_migrates_an_empty_sqlite_database(tmp_path: Path) -> None:
 
     with TestClient(create_app(settings)) as test_client:
         response = test_client.get("/health/ready")
-
     assert response.status_code == 200
+
+
+@pytest.mark.api
+def test_ready_caches_alembic_heads_and_checks_rate_limiter_readiness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import domainsmanager_api.resources as resources_module
+    from domainsmanager_api.rate_limit import RateLimitBackendUnavailableError
+
+    database = tmp_path / "ready-cache.db"
+    asyncio.run(run_migrations(sqlite_database(database)))
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database),
+        jwt_secret_key="x",
+        refresh_token_pepper="y",
+    )
+    calls = 0
+    original = resources_module.ScriptDirectory.from_config
+
+    def counted_from_config(config):
+        nonlocal calls
+        calls += 1
+        return original(config)
+
+    monkeypatch.setattr(
+        resources_module.ScriptDirectory, "from_config", counted_from_config
+    )
+
+    with TestClient(create_app(settings)) as test_client:
+        assert test_client.get("/health/ready").status_code == 200
+        assert test_client.get("/health/ready").status_code == 200
+        assert calls == 1
+
+        # 模拟 Redis 限流存储运行期宕机：/health/ready 应返回 503，且限流路径返回 503 而非 500。
+        test_client.app.state.resources.rate_limiter.is_ready = AsyncMock(
+            return_value=False
+        )
+        unhealthy = test_client.get(
+            "/health/ready", headers={"X-Request-ID": "request-redis-down"}
+        )
+        assert unhealthy.status_code == 503
+        assert unhealthy.json() == {
+            "code": "service_unavailable",
+            "message": "Rate limit store is unavailable",
+            "request_id": "request-redis-down",
+        }
+
+        test_client.app.state.resources.rate_limiter.consume = AsyncMock(
+            side_effect=RateLimitBackendUnavailableError("redis down")
+        )
+        login_res = test_client.post(
+            "/api/v1/auth/login",
+            data={"username": "admin", "password": "wrong"},
+            headers={"X-Request-ID": "request-login-503"},
+        )
+        assert login_res.status_code == 503
+        assert login_res.json() == {
+            "code": "service_unavailable",
+            "message": "Rate limit store is unavailable",
+            "request_id": "request-login-503",
+        }

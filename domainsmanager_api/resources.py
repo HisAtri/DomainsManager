@@ -69,6 +69,9 @@ class Resources:
     _policies_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
+    _expected_migration_heads: set[str] | None = field(
+        default=None, init=False, repr=False
+    )
 
     async def _read_policies_fingerprint(self) -> tuple[int, int, str | None]:
         async with self.sessions() as session:
@@ -211,13 +214,21 @@ class Resources:
         )
         return effective
 
+    def _load_expected_migration_heads(self) -> set[str]:
+        # 复用 create_alembic_config 统一解析打包进 wheel 内的 alembic.ini，避免安装后硬编码仓库路径失效。
+        config = create_alembic_config(
+            self.settings.database_config().build_connection()
+        )
+        return set(ScriptDirectory.from_config(config).get_heads())
+
     async def database_ready(self) -> bool:
         try:
-            # 复用 create_alembic_config 统一解析打包进 wheel 内的 alembic.ini，避免安装后硬编码仓库路径失效。
-            config = create_alembic_config(
-                self.settings.database_config().build_connection()
-            )
-            heads = set(ScriptDirectory.from_config(config).get_heads())
+            # 进程启动后代码包内的 Alembic Head 集合静态不变，仅首次探针在工作线程解析并缓存，
+            # 避免高频 /health/ready 在事件循环上重复读盘扫描全部迁移脚本。
+            heads = self._expected_migration_heads
+            if heads is None:
+                heads = await asyncio.to_thread(self._load_expected_migration_heads)
+                self._expected_migration_heads = heads
             if len(heads) != 1:
                 return False
             async with self.engine.connect() as connection:

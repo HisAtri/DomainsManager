@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
 from ipaddress import ip_address
@@ -17,6 +18,10 @@ class RateLimitConfigurationError(ValueError):
     pass
 
 
+class RateLimitBackendUnavailableError(RuntimeError):
+    """限流后端（如 Redis）在运行期不可用时抛出，交由统一错误边界映射为 503。"""
+
+
 class RateLimitStore(Protocol):
     async def consume(
         self, subject: str, policy: str, revision: str, quota: int, window_seconds: int
@@ -27,6 +32,8 @@ class RateLimitStore(Protocol):
     ) -> bool: ...
 
     async def start(self) -> None: ...
+
+    async def is_ready(self) -> bool: ...
 
     async def close(self) -> None: ...
 
@@ -143,6 +150,9 @@ class MemoryRateLimitStore:
                 self._replay_buckets[namespace] = bucket
             return bucket.consume(token_key, ttl, now)
 
+    async def is_ready(self) -> bool:
+        return True
+
 
 class RedisRateLimitStore:
     _CONSUME = """
@@ -171,6 +181,14 @@ return {count, redis.call('TTL', KEYS[1])}
                 "Redis rate limiting is configured but Redis is unavailable"
             ) from error
 
+    async def is_ready(self) -> bool:
+        try:
+            async with asyncio.timeout(2.0):
+                await self._client.ping()
+        except Exception:  # noqa: BLE001 - readiness probe must not leak backend errors
+            return False
+        return True
+
     async def close(self) -> None:
         await self._client.aclose()
 
@@ -183,7 +201,9 @@ return {count, redis.call('TTL', KEYS[1])}
                 self._CONSUME, 1, key, str(window_seconds)
             )
         except Exception as error:
-            raise RuntimeError("Redis rate limiter became unavailable") from error
+            raise RateLimitBackendUnavailableError(
+                "Redis rate limiter became unavailable"
+            ) from error
         return int(count) <= quota, max(1, int(ttl))
 
     async def consume_once(
@@ -194,7 +214,9 @@ return {count, redis.call('TTL', KEYS[1])}
         try:
             created = await self._client.set(key, "1", ex=max(1, ttl_seconds), nx=True)
         except Exception as error:
-            raise RuntimeError("Redis rate limiter became unavailable") from error
+            raise RateLimitBackendUnavailableError(
+                "Redis rate limiter became unavailable"
+            ) from error
         return bool(created)
 
 
@@ -205,6 +227,9 @@ class RateLimiter:
 
     async def start(self) -> None:
         await self._store.start()
+
+    async def is_ready(self) -> bool:
+        return await self._store.is_ready()
 
     async def close(self) -> None:
         await self._store.close()
