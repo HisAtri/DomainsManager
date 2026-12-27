@@ -515,6 +515,26 @@ paths:
               schema: { $ref: '#/components/schemas/AdminUserPage' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Admin users]
+      operationId: createUserAsAdmin
+      summary: 管理员创建用户
+      description: 管理员手动创建账号，不受公开注册开关 `registration_enabled` 限制。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminCreateUserRequest' }
+      responses:
+        '201':
+          description: 已创建的用户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /admin/users/{user_id}:
     parameters:
       - $ref: '#/components/parameters/UserId'
@@ -534,8 +554,8 @@ paths:
     patch:
       tags: [Admin users]
       operationId: updateUserAsAdmin
-      summary: 修改用户资料
-      description: 不在本接口中修改角色、密码或账号封禁状态。
+      summary: 修改用户资料或角色
+      description: 支持修改邮箱或调整角色（禁止自降级及降级最后一名活跃管理员）。
       requestBody:
         required: true
         content:
@@ -559,7 +579,6 @@ paths:
       summary: 封禁用户并撤销其全部会话
       parameters:
         - $ref: '#/components/parameters/UserId'
-        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -583,7 +602,6 @@ paths:
       summary: 解封用户
       parameters:
         - $ref: '#/components/parameters/UserId'
-        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: 已解封的用户
@@ -635,29 +653,27 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
   /admin/users/{user_id}/reset-password:
     post:
-      x-status: planned
       tags: [Admin users]
-      operationId: beginPasswordResetAsAdmin
-      summary: 创建一次性密码重置流程（规划中/待实现）
-      description: '[Planned / 待实现] 管理员重置用户密码仍在产品实现计划（M5）内，当前尚未注册运行时路由。'
+      operationId: resetUserPasswordAsAdmin
+      summary: 管理员强制重置用户密码
+      description: '必须显式传入新密码；重置后立即吊销该用户所有既有会话与刷新令牌，响应附带 `Cache-Control: no-store`。'
       parameters:
         - $ref: '#/components/parameters/UserId'
-        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/AdminPasswordResetRequest' }
+            schema: { $ref: '#/components/schemas/AdminResetPasswordRequest' }
       responses:
-        '202':
-          description: 重置流程已创建，不返回明文密码或重置 Token
+        '200':
+          description: 密码已重置的用户
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/PasswordResetStatus' }
+              schema: { $ref: '#/components/schemas/AdminUser' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '429': { $ref: '#/components/responses/RateLimited' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /domains:
     get:
       tags: [Domains]
@@ -962,6 +978,11 @@ paths:
       tags: [Admin settings]
       operationId: updateGlobalSettings
       summary: 批量更新后台全局设置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GlobalSettingBatchPatch' }
       responses:
         '200':
           description: 更新后的全部已提交设置项
@@ -977,9 +998,17 @@ paths:
       tags: [Admin settings]
       operationId: sendTestEmail
       summary: 发送 SMTP 测试邮件
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TestEmailRequest' }
       responses:
         '200':
           description: 测试邮件已发送
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TestEmailResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -991,15 +1020,26 @@ paths:
       responses:
         '200':
           description: 当前管理员逃生入口配置与可选管理员列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AntiBotEscapeResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
     put:
       tags: [Admin settings]
       operationId: updateAntiBotEscape
       summary: 创建、更新或重新生成管理员长期逃生登录入口
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateAntiBotEscapeRequest' }
       responses:
         '200':
           description: 更新后的管理员逃生入口配置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AntiBotEscapeResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -1140,11 +1180,6 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DomainId'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/AdminRefreshDomainRequest' }
       responses:
         '202':
           description: 刷新任务已接受并记录操作者
@@ -1184,7 +1219,9 @@ paths:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
         - { name: domain_id, in: query, schema: { type: string, format: uuid } }
+        - { name: domain_query, in: query, schema: { type: string, maxLength: 253 } }
         - { name: user_id, in: query, schema: { type: string, format: uuid } }
+        - { name: username, in: query, schema: { type: string, maxLength: 128 } }
         - { name: outcome, in: query, schema: { $ref: '#/components/schemas/CheckOutcome' } }
         - { name: protocol, in: query, schema: { type: string, enum: [rdap, whois] } }
         - { name: checked_from, in: query, schema: { type: string, format: date-time } }
@@ -1220,11 +1257,12 @@ paths:
         - $ref: '#/components/parameters/PageSize'
         - { name: event_type, in: query, schema: { type: string, minLength: 1, maxLength: 64 } }
         - { name: actor_user_id, in: query, schema: { type: string, format: uuid } }
+        - { name: actor_username, in: query, schema: { type: string, maxLength: 128 } }
         - { name: occurred_from, in: query, schema: { type: string, format: date-time } }
         - { name: occurred_to, in: query, schema: { type: string, format: date-time } }
       responses:
         '200':
-          description: 安全审计事件，不含元数据、IP 哈希或请求 ID
+          description: 安全审计事件（含 request_id 与脱敏 event_metadata，不含 ip_hash）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SecurityAuditEventPage' }
@@ -1429,6 +1467,8 @@ components:
         id: { type: string, format: uuid }
         username: { type: string }
         email: { type: [string, 'null'], format: email }
+        pending_email: { type: [string, 'null'], format: email }
+        email_verified_at: { type: [string, 'null'], format: date-time }
         role: { $ref: '#/components/schemas/UserRole' }
         status: { $ref: '#/components/schemas/UserStatus' }
         last_login_at: { type: [string, 'null'], format: date-time }
@@ -1442,6 +1482,9 @@ components:
         username: { type: string, minLength: 3, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
         password: { type: string, format: password, minLength: 6, maxLength: 256 }
         email: { type: [string, 'null'], format: email, maxLength: 320 }
+        captcha_token: { type: [string, 'null'], maxLength: 2048 }
+        captcha_answer: { type: [string, 'null'], maxLength: 32 }
+        turnstile_token: { type: [string, 'null'], maxLength: 4096 }
     LoginRequest:
       type: object
       additionalProperties: false
@@ -1450,6 +1493,10 @@ components:
         username: { type: string, minLength: 1, maxLength: 320 }
         password: { type: string, format: password, minLength: 1, maxLength: 256 }
         scope: { type: string, default: '' }
+        captcha_token: { type: [string, 'null'] }
+        captcha_answer: { type: [string, 'null'] }
+        turnstile_token: { type: [string, 'null'] }
+        escape_token: { type: [string, 'null'] }
     TokenPair:
       type: object
       additionalProperties: false
@@ -1568,12 +1615,80 @@ components:
         page_size: { type: integer, minimum: 1, maximum: 100 }
         total: { type: integer, minimum: 0 }
         summary: { $ref: '#/components/schemas/AdminUserSummary' }
+    AdminCreateUserRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+        password: { type: string, format: password, minLength: 6, maxLength: 256 }
+        email: { type: [string, 'null'], format: email, maxLength: 320 }
+        role: { $ref: '#/components/schemas/UserRole', default: user }
     AdminUpdateUserRequest:
       type: object
       additionalProperties: false
       minProperties: 1
       properties:
         email: { type: [string, 'null'], format: email, maxLength: 320 }
+        role: { $ref: '#/components/schemas/UserRole' }
+    AdminResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [new_password]
+      properties:
+        new_password: { type: string, format: password, minLength: 6, maxLength: 256 }
+    GlobalSettingBatchItem:
+      type: object
+      additionalProperties: false
+      required: [key, value, version]
+      properties:
+        key: { type: string }
+        value: { type: [string, number, boolean, 'null'] }
+        version: { type: integer, minimum: 0 }
+    GlobalSettingBatchPatch:
+      type: object
+      additionalProperties: false
+      required: [settings]
+      properties:
+        settings: { type: array, items: { $ref: '#/components/schemas/GlobalSettingBatchItem' } }
+    TestEmailRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+    TestEmailResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, const: sent }
+    AntiBotEscapeAdminOption:
+      type: object
+      additionalProperties: false
+      required: [id, username]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+    AntiBotEscapeResponse:
+      type: object
+      additionalProperties: false
+      required: [enabled, path, url, target_user_id, target_username, created_at, admin_options]
+      properties:
+        enabled: { type: boolean }
+        path: { type: [string, 'null'] }
+        url: { type: [string, 'null'] }
+        target_user_id: { type: [string, 'null'], format: uuid }
+        target_username: { type: [string, 'null'] }
+        created_at: { type: [string, 'null'], format: date-time }
+        admin_options: { type: array, items: { $ref: '#/components/schemas/AntiBotEscapeAdminOption' } }
+    UpdateAntiBotEscapeRequest:
+      type: object
+      additionalProperties: false
+      required: [target_user_id]
+      properties:
+        target_user_id: { type: string, format: uuid }
+        regenerate: { type: boolean, default: false }
     BanUserRequest:
       type: object
       additionalProperties: false
@@ -1874,8 +1989,6 @@ components:
       properties:
         id: { type: string, format: uuid }
         identity: { $ref: '#/components/schemas/DomainIdentity' }
-        snapshot: { anyOf: [{ $ref: '#/components/schemas/DomainSnapshot' }, { type: 'null' }] }
-        latest_check: { anyOf: [{ $ref: '#/components/schemas/CheckSummary' }, { type: 'null' }] }
         monitor_enabled: { type: boolean }
         renewal_mode: { $ref: '#/components/schemas/RenewalMode' }
         notes: { type: [string, 'null'], maxLength: 5000 }
@@ -1883,7 +1996,6 @@ components:
         registrar_expires_at: { type: [string, 'null'], format: date-time }
         expiration_status: { type: string, enum: [active, grace_period, expired, released, unknown] }
         expiration_checked_at: { type: [string, 'null'], format: date-time }
-        next_check_at: { type: [string, 'null'], format: date-time }
         version: { type: integer, minimum: 1 }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -1987,6 +2099,8 @@ components:
         target_type: { type: string, nullable: true }
         target_id: { type: string, format: uuid, nullable: true }
         target_name: { type: string, nullable: true }
+        request_id: { type: string, nullable: true }
+        event_metadata: { type: object, additionalProperties: true }
         occurred_at: { type: string, format: date-time }
     SecurityAuditEventPage:
       type: object
