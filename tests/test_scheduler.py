@@ -15,7 +15,13 @@ from domainsmanager_persistence.db import (
     create_session_factory,
     run_migrations,
 )
-from domainsmanager_persistence.models import DomainRefreshTask, ManagedDomain
+from domainsmanager_persistence.models import (
+    DomainCheck,
+    DomainRefreshTask,
+    ManagedDomain,
+    NotificationOutbox,
+    NotificationRule,
+)
 from tests.database import sqlite_database
 
 
@@ -236,5 +242,120 @@ async def test_scheduler_spreads_restart_backlog_and_delays_scheduled_task(
             sqlite_now + timedelta(days=7),
         }
         assert task_available_at == schedules[domain_ids[0]]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_enqueues_expiration_warnings_independent_of_refresh_interval(
+    tmp_path: Path,
+) -> None:
+    """即使 days_before 小于 7 天刷新间隔且尚未到下次刷新时间，调度器也应准时生成到期提醒。"""
+    database = sqlite_database(tmp_path / "scheduler-exp.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    sessions = create_session_factory(engine)
+    factory = SqlAlchemyUnitOfWorkFactory(sessions)
+    now = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
+    user_id = uuid4()
+    domain_id = uuid4()
+    rule_id = uuid4()
+    check_id = uuid4()
+    try:
+        async with factory() as uow:
+            await uow.users.add(
+                UserRecord(
+                    id=user_id,
+                    username="exp-user",
+                    username_normalized="exp-user",
+                    password_hash="hash",
+                    email="exp@example.com",
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    banned_at=None,
+                    password_changed_at=now,
+                    last_login_at=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await uow.domains.add(
+                ManagedDomainRecord(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="expiring-soon.example",
+                    name_unicode="expiring-soon.example",
+                    registrable_domain="expiring-soon.example",
+                    public_suffix="example",
+                    tld="example",
+                    monitor_enabled=True,
+                    renewal_mode=None,
+                    notes=None,
+                    expires_at=now + timedelta(days=2),
+                    last_check_at=now - timedelta(days=2),
+                    last_outcome="success",
+                    version=1,
+                    created_at=now - timedelta(days=10),
+                    updated_at=now - timedelta(days=2),
+                    deleted_at=None,
+                )
+            )
+            await uow.commit()
+        async with sessions.begin() as session:
+            # 距下次 7 天定时刷新还有 5 天，但距离域名到期仅剩 2 天（已进入 days_before=3 告警窗口）。
+            await session.execute(
+                update(ManagedDomain)
+                .where(ManagedDomain.id == domain_id)
+                .values(
+                    registrar_expires_at=now + timedelta(days=2),
+                    expiration_status="active",
+                    next_check_at=now + timedelta(days=5),
+                )
+            )
+            session.add(
+                DomainCheck(
+                    id=check_id,
+                    managed_domain_id=domain_id,
+                    checked_at=now - timedelta(days=2),
+                    duration_ms=25,
+                    outcome="success",
+                    changed_fields=[],
+                    is_stale=False,
+                    created_at=now - timedelta(days=2),
+                )
+            )
+            session.add(
+                NotificationRule(
+                    id=rule_id,
+                    user_id=user_id,
+                    managed_domain_id=None,
+                    event_type="domain.expiration_warning",
+                    days_before=3,
+                    channel="email",
+                    channel_config={},
+                    is_enabled=True,
+                    created_at=now - timedelta(days=5),
+                    updated_at=now - timedelta(days=5),
+                )
+            )
+
+        scheduler = DomainSchedulerService(
+            unit_of_work=factory,
+            clock=lambda: now,
+            policy=SchedulerPolicy(check_interval=timedelta(days=7), batch_size=50),
+        )
+        # 无需触发刷新任务，但应生成 1 条到期预警 Outbox
+        assert await scheduler.run_once() == 0
+        # 重复运行应幂等去重，不再新增
+        assert await scheduler.run_once() == 0
+
+        async with sessions() as session:
+            rows = (await session.execute(select(NotificationOutbox))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].event_type == "domain.expiration_warning"
+        assert rows[0].managed_domain_id == domain_id
+        assert rows[0].payload["data"]["domain"] == "expiring-soon.example"
+        assert rows[0].payload["data"]["days_before"] == 3
     finally:
         await engine.dispose()

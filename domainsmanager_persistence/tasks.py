@@ -743,6 +743,122 @@ class SqlAlchemyTaskRepository:
                     at,
                 )
 
+    async def enqueue_due_expiration_warnings(self, now: datetime, limit: int) -> int:
+        """独立于域名刷新周期扫描进入到期提醒窗口的监控域名，避免 days_before < check_interval 时漏报。"""
+        smtp_enabled = await self._smtp_enabled()
+        rule_query = select(NotificationRule).where(
+            NotificationRule.is_enabled.is_(True),
+            NotificationRule.deleted_at.is_(None),
+            NotificationRule.event_type == "domain.expiration_warning",
+            NotificationRule.days_before.is_not(None),
+        )
+        if not smtp_enabled:
+            rule_query = rule_query.where(NotificationRule.channel != "email")
+        rules = (await self._session.execute(rule_query)).scalars().all()
+        if not rules:
+            return 0
+        max_days = max(int(rule.days_before or 0) for rule in rules)
+        horizon = now + timedelta(days=max_days)
+        user_ids = {rule.user_id for rule in rules}
+        domains = (
+            (
+                await self._session.execute(
+                    select(ManagedDomain).where(
+                        ManagedDomain.user_id.in_(user_ids),
+                        ManagedDomain.deleted_at.is_(None),
+                        ManagedDomain.monitor_enabled.is_(True),
+                        ManagedDomain.expiration_status.in_(("active", "grace_period")),
+                        ManagedDomain.registrar_expires_at.is_not(None),
+                        ManagedDomain.registrar_expires_at <= horizon,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not domains:
+            return 0
+        domains_by_user: dict[UUID, list[ManagedDomain]] = {}
+        for domain in domains:
+            domains_by_user.setdefault(domain.user_id, []).append(domain)
+
+        candidates: list[tuple[NotificationRule, ManagedDomain, datetime, str]] = []
+        for rule in rules:
+            if rule.days_before is None:
+                continue
+            deadline = now + timedelta(days=rule.days_before)
+            for domain in domains_by_user.get(rule.user_id, ()):
+                if (
+                    rule.managed_domain_id is not None
+                    and rule.managed_domain_id != domain.id
+                ):
+                    continue
+                if domain.registrar_expires_at is None:
+                    continue
+                expires_at = as_utc(domain.registrar_expires_at)
+                if expires_at > deadline:
+                    continue
+                dedup_key = (
+                    f"{rule.id}:{domain.id}:{expires_at.date()}:{rule.days_before}"
+                )
+                candidates.append((rule, domain, expires_at, dedup_key))
+        if not candidates:
+            return 0
+
+        existing_keys = set(
+            (
+                await self._session.execute(
+                    select(NotificationOutbox.deduplication_key).where(
+                        NotificationOutbox.deduplication_key.in_(
+                            {item[3] for item in candidates}
+                        )
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        pending = [item for item in candidates if item[3] not in existing_keys][:limit]
+        if not pending:
+            return 0
+
+        enqueued = 0
+        latest_checks: dict[UUID, UUID | None] = {}
+        for rule, domain, expires_at, dedup_key in pending:
+            if domain.id not in latest_checks:
+                latest_checks[domain.id] = await self._session.scalar(
+                    select(DomainCheck.id)
+                    .where(
+                        DomainCheck.managed_domain_id == domain.id,
+                        DomainCheck.outcome == "success",
+                    )
+                    .order_by(DomainCheck.checked_at.desc(), DomainCheck.id.desc())
+                    .limit(1)
+                )
+            check_id = latest_checks[domain.id]
+            if check_id is None:
+                continue
+            payload = {
+                "domain": domain.name_unicode,
+                "domain_id": str(domain.id),
+                "check_id": str(check_id),
+                "expires_at": expires_at.isoformat(),
+                "days_before": rule.days_before,
+            }
+            if domain.name_unicode != domain.name_ascii:
+                payload["domain_ascii"] = domain.name_ascii
+            if await self._insert_outbox(
+                rule=rule,
+                domain_id=domain.id,
+                check_id=check_id,
+                event_type="domain.expiration_warning",
+                deduplication_key=dedup_key,
+                payload=payload,
+                at=now,
+            ):
+                enqueued += 1
+        return enqueued
+
     async def _smtp_enabled(self) -> bool:
         value = await self._session.scalar(
             select(GlobalSetting.value).where(GlobalSetting.key == "smtp_enabled")
@@ -759,6 +875,27 @@ class SqlAlchemyTaskRepository:
         payload: dict,
         at: datetime,
     ) -> None:
+        await self._insert_outbox(
+            rule=rule,
+            domain_id=task.managed_domain_id,
+            check_id=check.id,
+            event_type=event_type,
+            deduplication_key=deduplication_key,
+            payload=payload,
+            at=at,
+        )
+
+    async def _insert_outbox(
+        self,
+        *,
+        rule: NotificationRule,
+        domain_id: UUID,
+        check_id: UUID,
+        event_type: str,
+        deduplication_key: str,
+        payload: dict,
+        at: datetime,
+    ) -> bool:
         outbox_id = uuid4()
         envelope = {
             "id": str(outbox_id),
@@ -778,8 +915,8 @@ class SqlAlchemyTaskRepository:
                     NotificationOutbox(
                         id=outbox_id,
                         notification_rule_id=rule.id,
-                        managed_domain_id=task.managed_domain_id,
-                        domain_check_id=check.id,
+                        managed_domain_id=domain_id,
+                        domain_check_id=check_id,
                         deduplication_key=deduplication_key,
                         event_type=event_type,
                         payload=envelope,
@@ -792,7 +929,8 @@ class SqlAlchemyTaskRepository:
                 )
                 await self._session.flush()
         except IntegrityError:
-            return
+            return False
+        return True
 
     async def list_checks(
         self,

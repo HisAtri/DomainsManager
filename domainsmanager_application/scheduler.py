@@ -87,6 +87,9 @@ class DomainSchedulerService:
                     fingerprint,
                     now + self._policy.check_interval,
                 )
-            if domains:
+            warnings = await uow.tasks.enqueue_due_expiration_warnings(
+                now, self._policy.batch_size
+            )
+            if domains or warnings:
                 await uow.commit()
         return len(domains)
