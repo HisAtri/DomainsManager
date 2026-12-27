@@ -26,6 +26,30 @@ from domainsmanager_api.settings import Settings, get_settings
 
 ResourceFactory = Callable[[Settings], Resources]
 logger = logging.getLogger("domainsmanager.bootstrap")
+_DEFAULT_SECRET_PLACEHOLDERS = frozenset({"replace-me", "change-me"})
+_RECOMMENDED_SECRET_BYTES = 32
+
+
+def _warn_weak_auth_secrets(settings: Settings) -> None:
+    """启动时提示默认占位或过短的认证密钥，不阻断启动以兼容本地开发与已有部署。"""
+    for env_name, secret in (
+        ("DOMAINSMANAGER_JWT_SECRET_KEY", settings.jwt_secret_key),
+        ("DOMAINSMANAGER_REFRESH_TOKEN_PEPPER", settings.refresh_token_pepper),
+    ):
+        if secret is None:
+            continue
+        raw = secret.get_secret_value()
+        if raw.strip().lower() in _DEFAULT_SECRET_PLACEHOLDERS:
+            logger.warning(
+                "%s is using a default placeholder value; generate a strong random secret before production use.",
+                env_name,
+            )
+        elif len(raw.encode("utf-8")) < _RECOMMENDED_SECRET_BYTES:
+            logger.warning(
+                "%s is shorter than %d bytes; consider using a longer random secret for production use.",
+                env_name,
+                _RECOMMENDED_SECRET_BYTES,
+            )
 
 
 def create_app(
@@ -61,6 +85,7 @@ def create_app(
                 "DOMAINSMANAGER_RATE_LIMIT_BACKEND=redis must be configured "
                 "when running multiple API workers."
             )
+        _warn_weak_auth_secrets(effective_settings)
         if effective_settings.migrate_on_startup:
             from domainsmanager_persistence.db import run_migrations
 

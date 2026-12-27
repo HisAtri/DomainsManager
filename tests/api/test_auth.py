@@ -36,8 +36,8 @@ async def make_client(
         _env_file=None,
         database_type="sqlite",
         database_path=str(database),
-        jwt_secret_key="x",
-        refresh_token_pepper="y",
+        jwt_secret_key="x" * 32,
+        refresh_token_pepper="y" * 32,
         bootstrap_admin_username=bootstrap_admin_username,
         bootstrap_admin_password=bootstrap_admin_password,
     )

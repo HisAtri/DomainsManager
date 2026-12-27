@@ -116,3 +116,57 @@ def test_samesite_none_requires_secure_cookie() -> None:
     )
     assert valid.refresh_cookie_samesite == "none"
     assert valid.refresh_cookie_secure is True
+
+
+@pytest.mark.api
+@pytest.mark.asyncio
+async def test_startup_warns_on_default_or_short_auth_secrets(tmp_path) -> None:
+    import logging
+
+    from fastapi.testclient import TestClient
+
+    from domainsmanager_api.main import create_app
+    from domainsmanager_persistence.db import run_migrations
+    from tests.database import sqlite_database
+
+    database = tmp_path / "weak-secrets.db"
+    await run_migrations(sqlite_database(database))
+
+    captured: list[logging.LogRecord] = []
+
+    class CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    handler = CaptureHandler()
+    bootstrap_logger = logging.getLogger("domainsmanager.bootstrap")
+    bootstrap_logger.addHandler(handler)
+    try:
+        weak_settings = Settings(
+            _env_file=None,
+            database_type="sqlite",
+            database_path=str(database),
+            jwt_secret_key="replace-me",
+            refresh_token_pepper="short-pepper",
+            bootstrap_admin_username="admin",
+            bootstrap_admin_password="password123",
+        )
+        with TestClient(create_app(weak_settings)):
+            pass
+        messages = [r.getMessage() for r in captured if r.levelno == logging.WARNING]
+        assert any("DOMAINSMANAGER_JWT_SECRET_KEY" in m for m in messages)
+        assert any("DOMAINSMANAGER_REFRESH_TOKEN_PEPPER" in m for m in messages)
+
+        captured.clear()
+        strong_settings = Settings(
+            _env_file=None,
+            database_type="sqlite",
+            database_path=str(database),
+            jwt_secret_key="a" * 32,
+            refresh_token_pepper="b" * 32,
+        )
+        with TestClient(create_app(strong_settings)):
+            pass
+        assert [r.getMessage() for r in captured if r.levelno == logging.WARNING] == []
+    finally:
+        bootstrap_logger.removeHandler(handler)
