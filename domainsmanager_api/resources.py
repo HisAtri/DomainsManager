@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
 from domainsmanager_api.notifier import deliver
 from domainsmanager_api.oauth_providers import build_oauth_providers
+from domainsmanager_api.pow import DeterministicPowPool
 from domainsmanager_api.rate_limit import RateLimiter, create_rate_limiter
 from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
@@ -58,6 +59,7 @@ class Resources:
     notifications: NotificationRuleService
     notifier: NotificationOutboxService
     rate_limiter: RateLimiter
+    pow_pool: DeterministicPowPool
     policies: RuntimePolicies = field(default_factory=RuntimePolicies)
     oauth: OAuthService | None = None
     _policies_checked_at: float = field(default=0.0, repr=False)
@@ -172,6 +174,15 @@ class Resources:
             seconds=effective.notification_retry_max_seconds
         )
         self.rate_limiter.update(effective)
+        self.pow_pool.configure(
+            enabled=(
+                effective.anti_bot_mode != "disabled"
+                and effective.pow_mode == "pbkdf2_sha256"
+            ),
+            difficulty=effective.pow_difficulty,
+            pool_size=effective.pow_pool_size,
+            refill_threshold_percent=effective.pow_pool_refill_threshold_percent,
+        )
         self.lookup.configure_endpoint_retry(
             base=timedelta(seconds=effective.task_retry_base_seconds),
             maximum=timedelta(seconds=effective.task_retry_max_seconds),
@@ -200,6 +211,7 @@ class Resources:
         return set(revisions) == heads
 
     async def close(self) -> None:
+        await self.pow_pool.close()
         await self.rate_limiter.close()
         await self.engine.dispose()
 
@@ -320,6 +332,7 @@ def create_resources(settings: Settings) -> Resources:
             retry_max_delay=timedelta(seconds=policies.notification_retry_max_seconds),
         ),
         rate_limiter=create_rate_limiter(settings, policies),
+        pow_pool=DeterministicPowPool(settings.jwt_secret_key.get_secret_value()),
         policies=policies,
     )
 

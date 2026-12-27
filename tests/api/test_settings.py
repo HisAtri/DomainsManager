@@ -58,7 +58,17 @@ def test_runtime_policies_defaults_and_validation() -> None:
     policies = RuntimePolicies()
     assert policies.registration_enabled is False
     assert policies.anonymous_ip_rate_limit_enabled is False
+    assert policies.pow_mode == "pbkdf2_sha256"
+    assert policies.pow_pool_size == 1000
+    assert policies.pow_pool_refill_threshold_percent == 60
     assert policies.check_interval_seconds == 604_800
+
+    with pytest.raises(ValidationError):
+        RuntimePolicies(pow_pool_refill_threshold_percent=-1)
+    with pytest.raises(ValidationError):
+        RuntimePolicies(pow_pool_refill_threshold_percent=101)
+    with pytest.raises(ValidationError):
+        RuntimePolicies(pow_pool_size=-1)
 
     with pytest.raises(ValidationError, match="must not be less"):
         RuntimePolicies(

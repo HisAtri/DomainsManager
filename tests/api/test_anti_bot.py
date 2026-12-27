@@ -249,14 +249,17 @@ async def test_refresh_domain_rejects_create_domain_payload(tmp_path: Path) -> N
 @pytest.mark.asyncio
 @pytest.mark.api
 async def test_expired_pow_payload_is_rejected(tmp_path: Path) -> None:
+    from domainsmanager_api.pow import derive_pow_secrets
+
     client = await make_client(tmp_path)
     with client:
         headers = user_headers(client, "pow-expired")
         enable_pow(client)
+        challenge_secret, _ = derive_pow_secrets(SECRET)
         challenge = create_challenge(
             algorithm="PBKDF2/SHA-256",
             cost=1000,
-            hmac_secret=SECRET,
+            hmac_secret=challenge_secret,
             expires_at=datetime.now(UTC) - timedelta(minutes=1),
             data={"id": "0" * 32, "operation": "create_domain"},
         )
@@ -572,3 +575,138 @@ async def test_pow_mode_disabled_skips_pow_and_preserves_difficulty_setting(
             ).status_code
             == 422
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_deterministic_pow_pool_fast_path_refill_fallback_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import base64
+    import hashlib
+    import json
+
+    client = await make_client(tmp_path)
+    with client:
+        owner = user_headers(client, "pool-owner")
+        admin = admin_headers(client)
+
+        def save_settings(updates: dict[str, object], *, expected_status: int = 200):
+            current = client.get("/api/v1/admin/settings", headers=admin).json()
+            versions = {item["key"]: item["version"] for item in current}
+            response = client.put(
+                "/api/v1/admin/settings",
+                headers=admin,
+                json={
+                    "settings": [
+                        {"key": key, "value": value, "version": versions[key]}
+                        for key, value in updates.items()
+                    ]
+                },
+            )
+            assert response.status_code == expected_status
+            return response
+
+        # 补充阈值百分比必须位于 0~100，非法值直接拒绝。
+        save_settings({"pow_pool_refill_threshold_percent": -1}, expected_status=422)
+        save_settings({"pow_pool_refill_threshold_percent": 101}, expected_status=422)
+
+        save_settings(
+            {
+                "anti_bot_mode": "image_captcha",
+                "pow_mode": "pbkdf2_sha256",
+                "pow_difficulty": "easy",
+                "pow_pool_size": 10,
+                "pow_pool_refill_threshold_percent": 60,
+            }
+        )
+        pool = client.app.state.resources.pow_pool
+        # 保存设置后后台单任务平滑补充器应自动将池填满至目标容量 10。
+        for _ in range(100):
+            if pool.size == 10:
+                break
+            await asyncio.sleep(0.01)
+        assert pool.size == 10
+
+        # 从池中下发的挑战带有 Deterministic keyPrefix（16 字节 = 32 hex）和 keySignature。
+        issued = client.get("/api/v1/anti-bot/pow?operation=create_domain")
+        assert issued.status_code == 200
+        issued_body = issued.json()
+        params = issued_body["parameters"]
+        assert params.get("keySignature")
+        assert len(params["keyPrefix"]) == 32
+        assert pool.size == 9
+
+        challenge = Challenge.from_dict(issued_body)
+        solution = solve_challenge(challenge)
+        assert solution is not None
+        valid_payload = Payload(challenge, solution).to_base64()
+
+        # 篡改派生键应被 keySignature 快路径拒绝。
+        tampered_dict = json.loads(base64.b64decode(valid_payload).decode())
+        tampered_dict["solution"]["derivedKey"] = "00" * 32
+        tampered_payload = base64.b64encode(json.dumps(tampered_dict).encode()).decode()
+        assert (
+            client.post(
+                "/api/v1/domains",
+                json={"name": "tampered-pow.com", "monitor_enabled": False},
+                headers={**owner, "X-PoW-Payload": tampered_payload},
+            ).status_code
+            == 422
+        )
+
+        # 验证快路径校验期间绝不调用 hashlib.pbkdf2_hmac（纯 HMAC 验签，零 PBKDF2）。
+        original_pbkdf2 = hashlib.pbkdf2_hmac
+
+        def forbid_pbkdf2(*_args, **_kwargs):
+            raise AssertionError("fast-path verify must not invoke PBKDF2")
+
+        monkeypatch.setattr(hashlib, "pbkdf2_hmac", forbid_pbkdf2)
+        created = client.post(
+            "/api/v1/domains",
+            json={"name": "fastpath-pow.com", "monitor_enabled": False},
+            headers={**owner, "X-PoW-Payload": valid_payload},
+        )
+        assert created.status_code == 201
+        monkeypatch.setattr(hashlib, "pbkdf2_hmac", original_pbkdf2)
+
+        # 模拟池被抽空：记录 WARNING 告警并回退到非确定性挑战（无 keySignature），仍可正常校验通过。
+        import domainsmanager_api.pow as pow_module
+
+        warnings_logged: list[str] = []
+        original_warning = pow_module.logger.warning
+
+        def capture_warning(msg: str, *args: object, **kwargs: object) -> None:
+            warnings_logged.append(msg % args if args else msg)
+            original_warning(msg, *args, **kwargs)
+
+        monkeypatch.setattr(pow_module.logger, "warning", capture_warning)
+        pool._items.clear()
+        pool._last_empty_warning_at = 0.0
+        fallback_issued = client.get("/api/v1/anti-bot/pow?operation=create_domain")
+        assert fallback_issued.status_code == 200
+        fallback_body = fallback_issued.json()
+        assert not fallback_body["parameters"].get("keySignature")
+        assert any(
+            "PoW pre-generation pool is empty" in message for message in warnings_logged
+        )
+        fallback_challenge = Challenge.from_dict(fallback_body)
+        fallback_solution = solve_challenge(fallback_challenge)
+        assert fallback_solution is not None
+        fallback_created = client.post(
+            "/api/v1/domains",
+            json={"name": "fallback-pow.com", "monitor_enabled": False},
+            headers={
+                **owner,
+                "X-PoW-Payload": Payload(
+                    fallback_challenge, fallback_solution
+                ).to_base64(),
+            },
+        )
+        assert fallback_created.status_code == 201
+
+        # 切换难度或容量设为 0 时立即清理旧库存，避免下发旧难度对象。
+        save_settings({"pow_pool_size": 0})
+        assert pool.size == 0

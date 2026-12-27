@@ -44,7 +44,11 @@ const SITE_GROUPS: readonly SettingsGroup[] = [
         title: "速率限制",
         keys: RATE_LIMIT_SECTION_KEYS,
         subsections: [
-          { title: "PBKDF2/SHA-256", keys: ["pow_difficulty"], when: (draft) => draft.pow_mode === "pbkdf2_sha256" },
+          {
+            title: "PBKDF2/SHA-256",
+            keys: ["pow_difficulty", "pow_pool_size", "pow_pool_refill_threshold_percent"],
+            when: (draft) => draft.pow_mode === "pbkdf2_sha256",
+          },
         ],
       },
     ],

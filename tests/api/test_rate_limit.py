@@ -393,3 +393,36 @@ async def test_memory_store_preserves_long_window_during_short_window_cleanup(
     now = 1070.0
     assert (await store.consume("user-2", "normal", "rev", 5, 60))[0]
     assert not (await store.consume("user-1", "expensive", "rev", 1, 3600))[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_memory_store_double_window_replay_cache_rotates_and_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import domainsmanager_api.rate_limit as rate_limit_module
+
+    now = 1000.0
+    monkeypatch.setattr(rate_limit_module, "monotonic", lambda: now)
+    store = MemoryRateLimitStore()
+
+    first_id = "a" * 32
+    second_id = "b" * 32
+    assert await store.consume_once("pow", first_id, 300) is True
+    assert await store.consume_once("pow", first_id, 300) is False
+
+    # 跨过第一个窗口边界后，first_id 滚入 previous 桶，依然严格阻止重放。
+    now = 1300.0
+    assert await store.consume_once("pow", first_id, 300) is False
+    assert await store.consume_once("pow", second_id, 300) is True
+    assert await store.consume_once("pow", second_id, 300) is False
+
+    # 再次轮换后，first_id 随旧桶整体 O(1) 丢弃，而 second_id 仍在 previous 桶受保护。
+    now = 1600.0
+    assert await store.consume_once("pow", second_id, 300) is False
+    assert await store.consume_once("pow", first_id, 300) is True
+
+    # 超过两个窗口无访问时，双桶同时清空。
+    now = 2300.0
+    assert await store.consume_once("pow", first_id, 300) is True
+    assert await store.consume_once("pow", second_id, 300) is True

@@ -38,11 +38,55 @@ class RateLimitPolicy:
     window_seconds: int
 
 
+class _DoubleWindowReplayBucket:
+    """无 Redis 轻量部署下的双时间窗口防重放集合。
+
+    按挑战有效期 window_seconds 维护 current / previous 两个集合：
+    每次经过 window_seconds 直接 O(1) 轮换丢弃过期旧集合，避免全表扫描，
+    并确保每条记录至少保留 window_seconds、至多保留 2 * window_seconds。
+    """
+
+    __slots__ = ("current", "previous", "rotated_at", "window_seconds")
+
+    def __init__(self, window_seconds: int, now: float) -> None:
+        self.window_seconds = max(1, window_seconds)
+        self.rotated_at = now
+        self.current: set[bytes | str] = set()
+        self.previous: set[bytes | str] = set()
+
+    def consume(self, token_key: str, ttl_seconds: int, now: float) -> bool:
+        self.window_seconds = max(self.window_seconds, ttl_seconds)
+        elapsed = now - self.rotated_at
+        if elapsed >= 2 * self.window_seconds:
+            self.previous.clear()
+            self.current.clear()
+            self.rotated_at = now
+        elif elapsed >= self.window_seconds:
+            self.previous = self.current
+            self.current = set()
+            self.rotated_at = now
+        compact_key = _compact_replay_key(token_key)
+        if compact_key in self.current or compact_key in self.previous:
+            return False
+        self.current.add(compact_key)
+        return True
+
+
+def _compact_replay_key(token_key: str) -> bytes | str:
+    # 128-bit hex 挑战 ID（32 字符）转为 16 字节 bytes 存储，降低内存占用。
+    if len(token_key) == 32:
+        try:
+            return bytes.fromhex(token_key)
+        except ValueError:
+            return token_key
+    return token_key
+
+
 class MemoryRateLimitStore:
     def __init__(self) -> None:
         # 每个键各自记录窗口长度，避免短窗口策略清理时误把长窗口计数提前淘汰。
         self._windows: dict[tuple[str, str, str], tuple[float, int, int]] = {}
-        self._consumed_tokens: dict[tuple[str, str], float] = {}
+        self._replay_buckets: dict[str, _DoubleWindowReplayBucket] = {}
         self._last_cleanup = monotonic()
         self._lock = Lock()
 
@@ -64,11 +108,6 @@ class MemoryRateLimitStore:
                     for item_key, item in self._windows.items()
                     if now - item[0] < item[2]
                 }
-                self._consumed_tokens = {
-                    token_key: expires_at
-                    for token_key, expires_at in self._consumed_tokens.items()
-                    if expires_at > now
-                }
                 self._last_cleanup = now
             started_at, count, stored_window = self._windows.get(
                 key, (now, 0, window_seconds)
@@ -84,23 +123,15 @@ class MemoryRateLimitStore:
     async def consume_once(
         self, namespace: str, token_key: str, ttl_seconds: int
     ) -> bool:
-        """原子记录单次挑战凭证；在 TTL 内重复提交返回 False 以阻止重放。"""
+        """基于双时间窗口集合原子记录单次挑战凭证；窗口内重复提交返回 False 以阻止重放。"""
         now = monotonic()
-        key = (namespace, token_key)
         ttl = max(1, ttl_seconds)
         with self._lock:
-            expires_at = self._consumed_tokens.get(key)
-            if expires_at is not None and expires_at > now:
-                return False
-            self._consumed_tokens[key] = now + ttl
-            if now - self._last_cleanup >= 60.0:
-                self._consumed_tokens = {
-                    item_key: item_exp
-                    for item_key, item_exp in self._consumed_tokens.items()
-                    if item_exp > now
-                }
-                self._last_cleanup = now
-        return True
+            bucket = self._replay_buckets.get(namespace)
+            if bucket is None:
+                bucket = _DoubleWindowReplayBucket(ttl, now)
+                self._replay_buckets[namespace] = bucket
+            return bucket.consume(token_key, ttl, now)
 
 
 class RedisRateLimitStore:

@@ -76,7 +76,14 @@ reverse_proxy 127.0.0.1:7920 {
 - **覆盖范围**：
   - 图形验证码模式：保护 `GET /api/v1/anti-bot/captcha` 下发，同时继续作为新增域名、刷新域名的无感校验；
   - Turnstile 模式：保护所有携带 Turnstile 令牌的接口（登录、注册、新增域名、刷新域名），**在请求 Cloudflare `siteverify` 之前**校验 PoW；前端 Web Worker 与 Turnstile 并行计算以降低体感延迟。
-- **防伪造与防重放**：挑战包含服务端 HMAC 签名、128-bit 随机 `id`、操作类型绑定（`operation`）与过期时间戳（`expires_at`），校验通过后由 `rate_limiter.consume_once("pow", id, ttl)` 原子消费，且 PBKDF2 验算放入工作线程执行避免阻塞事件循环。
+- **Deterministic 预生成池与快路径验签**：
+  - 后台工作线程通过 OpenSSL 驱动的 `hashlib.pbkdf2_hmac` 小批量平滑预生成 `(salt, nonce, key_prefix, key_signature)` 并常驻内存（未绑定时间戳与操作名，永久有效）。
+  - 下发时 `pop()` 合并过期时间戳、`operation` 与 128-bit 随机 `id` 做整包 HMAC 签名；客户端回传校验只需检查时间戳 + 两次 HMAC 验签，零 PBKDF2 运算。
+  - 可在「PBKDF2/SHA-256」子区域配置 **预生成池容量**（`pow_pool_size`，默认 `1000`，`0` 表示关闭预生成）和 **自动补充阈值**（`pow_pool_refill_threshold_percent`，`0～100` 整数百分比，默认 `60%`，建议 `20%～80%`）。
+  - 若池被抽空，服务端输出节流 `WARNING` 告警并自动临时回退到非确定性实时校验模式（下发零 PBKDF2、校验在工作线程执行），防止刷下发接口打满 CPU。
+- **防伪造与防重放**：
+  - 两把 HMAC 密钥由主密钥域隔离派生，不新增 `.env` 字段。
+  - 无 Redis 轻量部署使用 **双时间窗口集合（Double-Bucket）**，按挑战有效期 `O(1)` 轮换丢弃过期集合并把 128-bit ID 压缩为 16 字节 `bytes` 存储；启用 Redis 时沿用 `SET NX EX`。
 
 ## 后端
 
