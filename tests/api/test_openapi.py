@@ -147,6 +147,8 @@ def test_implemented_admin_operations_match_contract() -> None:
         ("/api/v1/admin/settings/refresh-policy", "patch", "updateRefreshPolicy"),
         ("/api/v1/admin/settings", "get", "listGlobalSettings"),
         ("/api/v1/admin/settings/test-email", "post", "sendTestEmail"),
+        ("/api/v1/admin/settings/anti-bot-escape", "get", "getAntiBotEscape"),
+        ("/api/v1/admin/settings/anti-bot-escape", "delete", "deleteAntiBotEscape"),
         ("/api/v1/admin/users", "get", "listUsers"),
         ("/api/v1/admin/users/{user_id}", "get", "getUserAsAdmin"),
         ("/api/v1/admin/users/{user_id}", "patch", "updateUserAsAdmin"),

@@ -697,3 +697,40 @@ class PublicSuffixRule(TimestampMixin, Base):
     section: Mapped[str] = mapped_column(String(16), nullable=False)
     source_version: Mapped[str] = mapped_column(String(64), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class AntiBotEscapeToken(Base):
+    """反机器人逃生登录令牌：同时承接管理员长期专属入口与 appctl 15 分钟一次性应急入口。"""
+
+    __tablename__ = "anti_bot_escape_token"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('persistent_admin', 'one_time_emergency')",
+            name="anti_bot_escape_token_valid_kind",
+        ),
+        Index(
+            "ix_anti_bot_escape_kind_active",
+            "kind",
+            "revoked_at",
+            "consumed_at",
+            "expires_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    # 仅 persistent_admin 按 ADR-0002 回显策略保存明文供管理端复制；一次性应急令牌恒为 NULL。
+    token_value: Mapped[str | None] = mapped_column(String(128))
+    target_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="CASCADE")
+    )
+    created_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )

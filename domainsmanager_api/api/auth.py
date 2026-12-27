@@ -294,6 +294,7 @@ async def login(
     captcha_token: str | None = Form(default=None),
     captcha_answer: str | None = Form(default=None),
     turnstile_token: str | None = Form(default=None),
+    escape_token: str | None = Form(default=None),
 ) -> AuthResultResponse:
     del scope
     # 开启匿名 IP 限流时优先按 X-Real-IP 拦截随机撞库与伪造验证令牌转发；默认仍按规范化用户名隔离限流。
@@ -304,18 +305,57 @@ async def login(
     await enforce_subject_rate_limit(
         request, f"auth:login:user:{user_key}", "expensive"
     )
-    await verify_anti_bot(
-        request,
-        session,
-        "login",
-        captcha_token=captcha_token,
-        captcha_answer=captcha_answer,
-        turnstile_token=turnstile_token,
-    )
+    escape_row = None
+    if escape_token is not None and escape_token.strip():
+        from domainsmanager_api.anti_bot_escape import (
+            finalize_escape_login,
+            validate_escape_login,
+        )
+
+        escape_row = await validate_escape_login(
+            session, token=escape_token, username=username
+        )
+        if escape_row is None:
+            # 逃生令牌无效、已过期、已消费或与绑定管理员不匹配时统一返回通用校验失败，避免泄露绑定账号。
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "anti_bot_verification_failed",
+                    "message": "anti-bot verification failed",
+                },
+            )
+    else:
+        await verify_anti_bot(
+            request,
+            session,
+            "login",
+            captcha_token=captcha_token,
+            captcha_answer=captcha_answer,
+            turnstile_token=turnstile_token,
+        )
     try:
         result = await auth.login(username, password, context)
     except AUTH_ERRORS as error:
         raise_auth_error(error)
+    if escape_row is not None:
+        from domainsmanager_api.anti_bot_escape import finalize_escape_login
+
+        consumed = await finalize_escape_login(
+            session,
+            token_id=escape_row.id,
+            token_kind=escape_row.kind,
+            user_id=result.user.id,
+            request_id=context.request_id,
+        )
+        if not consumed:
+            await auth.logout(result.tokens.refresh_token, context)
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "anti_bot_verification_failed",
+                    "message": "anti-bot verification failed",
+                },
+            )
     no_store(response)
     set_refresh_cookie(response, result.tokens.refresh_token, request)
     return auth_response(result)

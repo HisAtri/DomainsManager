@@ -11,6 +11,14 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domainsmanager_api.anti_bot_escape import (
+    build_escape_path,
+    build_escape_url,
+    get_persistent_escape,
+    list_active_admins,
+    revoke_persistent_escape,
+    upsert_persistent_escape,
+)
 from domainsmanager_api.api.domains import parse_if_match
 from domainsmanager_api.dependencies import (
     AdminUserDependency,
@@ -34,7 +42,10 @@ from domainsmanager_api.schemas.admin import (
     AdminUserPageResponse,
     AdminUserResponse,
     AdminUserSummaryResponse,
+    AntiBotEscapeAdminOption,
+    AntiBotEscapeResponse,
     BanUserRequest,
+    UpdateAntiBotEscapeRequest,
 )
 from domainsmanager_api.schemas.admin_domains import (
     AdminDomainCheckPageResponse,
@@ -505,6 +516,99 @@ async def update_global_settings(
         )
         for definition in GLOBAL_SETTINGS
     ]
+
+
+async def _build_anti_bot_escape_response(
+    session: AsyncSession,
+) -> AntiBotEscapeResponse:
+    admins = await list_active_admins(session)
+    options = [
+        AntiBotEscapeAdminOption(id=item.id, username=item.username) for item in admins
+    ]
+    current = await get_persistent_escape(session)
+    if current is None:
+        return AntiBotEscapeResponse(
+            enabled=False,
+            path=None,
+            url=None,
+            target_user_id=None,
+            target_username=None,
+            created_at=None,
+            admin_options=options,
+        )
+    row, target_user = current
+    assert row.token_value is not None
+    site_url_row = await session.get(GlobalSetting, "site_url")
+    site_url = site_url_row.value if site_url_row is not None else None
+    return AntiBotEscapeResponse(
+        enabled=True,
+        path=build_escape_path(row.token_value),
+        url=build_escape_url(row.token_value, site_url),
+        target_user_id=target_user.id,
+        target_username=target_user.username,
+        created_at=row.created_at,
+        admin_options=options,
+    )
+
+
+@router.get(
+    "/settings/anti-bot-escape",
+    response_model=AntiBotEscapeResponse,
+    operation_id="getAntiBotEscape",
+)
+async def get_anti_bot_escape(
+    response: Response,
+    _admin: AdminUserDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AntiBotEscapeResponse:
+    response.headers["Cache-Control"] = "no-store"
+    return await _build_anti_bot_escape_response(session)
+
+
+@router.put(
+    "/settings/anti-bot-escape",
+    response_model=AntiBotEscapeResponse,
+    operation_id="updateAntiBotEscape",
+)
+async def update_anti_bot_escape(
+    body: UpdateAntiBotEscapeRequest,
+    response: Response,
+    admin: AdminUserDependency,
+    context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AntiBotEscapeResponse:
+    try:
+        await upsert_persistent_escape(
+            session,
+            target_user_id=body.target_user_id,
+            actor_user_id=admin.user.id,
+            regenerate=body.regenerate,
+            request_id=context.request_id,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": str(error)},
+        ) from error
+    response.headers["Cache-Control"] = "no-store"
+    return await _build_anti_bot_escape_response(session)
+
+
+@router.delete(
+    "/settings/anti-bot-escape",
+    status_code=204,
+    operation_id="deleteAntiBotEscape",
+)
+async def delete_anti_bot_escape(
+    admin: AdminUserDependency,
+    context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    await revoke_persistent_escape(
+        session,
+        actor_user_id=admin.user.id,
+        request_id=context.request_id,
+    )
 
 
 @router.put(

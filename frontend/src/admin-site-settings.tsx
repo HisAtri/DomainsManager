@@ -1,10 +1,10 @@
 import * as Switch from "@radix-ui/react-switch";
-import { Code2, Cpu, Globe, KeyRound, LoaderCircle, Mail, PanelBottom, Plus, Shield, Trash2, type LucideIcon } from "lucide-react";
+import { Code2, Copy, Cpu, Globe, KeyRound, LoaderCircle, Mail, PanelBottom, Plus, RefreshCw, Shield, Trash2, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "./api";
 import { assetSource } from "./site-config";
-import type { FooterLink, GlobalSetting } from "./types";
+import type { AntiBotEscapeConfig, FooterLink, GlobalSetting } from "./types";
 import { SelectMenu } from "./select-menu";
 
 type Draft = Record<string, unknown>;
@@ -119,6 +119,111 @@ function TestEmailControl({ onMessage }: { onMessage: (message: string, tone: "s
   return <section className="picasso-setting-section"><header><h2>发送测试邮件</h2></header><div className="picasso-setting-list"><div className="picasso-setting-row"><div className="picasso-setting-copy"><b>测试邮箱</b><small>向该地址发送一封测试邮件，用于检查邮件通知能否正常送达。</small></div><div className="picasso-setting-editor inline-field-action"><div className="setting-input-wrap"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="test@example.com" /></div><button className="primary" disabled={busy || !email} onClick={async () => { setBusy(true); try { await api.sendTestEmail(email); onMessage("测试邮件已发送，请查收", "success"); } catch (error) { onMessage(error instanceof Error ? error.message : "测试邮件发送失败", "error"); } finally { setBusy(false); } }}>{busy ? "发送中…" : "发送"}</button></div></div></div></section>;
 }
 
+function AntiBotEscapeControl({ onMessage }: { onMessage: (message: string, tone: "success" | "error" | "info") => void }) {
+  const [config, setConfig] = useState<AntiBotEscapeConfig | null>(null);
+  const [targetUserId, setTargetUserId] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api.antiBotEscape().then((loaded) => {
+      setConfig(loaded);
+      setTargetUserId(loaded.target_user_id || loaded.admin_options[0]?.id || "");
+    }).catch(() => undefined);
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const fullLink = config?.enabled && config.path ? (config.url || `${location.origin}${config.path}`) : "";
+
+  const saveEscape = async (regenerate: boolean) => {
+    if (!targetUserId) {
+      onMessage("请先选择绑定的管理员账号", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const updated = await api.updateAntiBotEscape(targetUserId, regenerate);
+      setConfig(updated);
+      setTargetUserId(updated.target_user_id || targetUserId);
+      onMessage(regenerate ? "已生成新的管理员逃生入口链接" : "已更新逃生入口绑定管理员", "success");
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : "更新逃生入口失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revokeEscape = async () => {
+    setBusy(true);
+    try {
+      await api.deleteAntiBotEscape();
+      load();
+      onMessage("已停用管理员逃生入口", "info");
+    } catch (error) {
+      onMessage(error instanceof Error ? error.message : "停用逃生入口失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyLink = async () => {
+    if (!fullLink) return;
+    try {
+      await navigator.clipboard.writeText(fullLink);
+      onMessage("逃生入口链接已复制，请妥善保管", "success");
+    } catch {
+      onMessage("复制失败，请手动选中复制", "error");
+    }
+  };
+
+  return (
+    <div className="picasso-setting-subsection">
+      <h3>管理员逃生登录入口</h3>
+      <div className="picasso-setting-list">
+        <div className="picasso-setting-row">
+          <div className="picasso-setting-copy">
+            <b>指定管理员账号</b>
+            <small>当图形验证码或 Turnstile 密钥填写错误或服务不可用时，仅该管理员可通过逃生链接免除反机器人验证登录。</small>
+          </div>
+          <div className="picasso-setting-editor">
+            <SelectMenu
+              aria-label="指定逃生登录管理员"
+              value={targetUserId}
+              onChange={(value) => setTargetUserId(value)}
+              options={(config?.admin_options ?? []).map((item) => ({ value: item.id, label: item.username }))}
+            />
+          </div>
+        </div>
+        <div className="picasso-setting-row">
+          <div className="picasso-setting-copy">
+            <b>长期逃生入口链接</b>
+            <small>随机高熵子路径，可随时重新生成以作废旧链接；紧急情况下也可在服务端运行 <code>appctl escape-login</code> 生成 15 分钟一次性链接。</small>
+          </div>
+          <div className="picasso-setting-editor stacked-editor">
+            {fullLink ? (
+              <>
+                <input aria-label="管理员逃生入口链接" type="text" readOnly value={fullLink} onFocus={(event) => event.currentTarget.select()} />
+                <div className="inline-field-action" style={{ marginTop: "8px", flexWrap: "wrap" }}>
+                  <button type="button" className="secondary" disabled={busy} onClick={copyLink}><Copy size={14} />复制链接</button>
+                  <button type="button" className="secondary" disabled={busy || !targetUserId} onClick={() => saveEscape(false)}>更新绑定</button>
+                  <button type="button" className="secondary" disabled={busy || !targetUserId} onClick={() => saveEscape(true)}><RefreshCw size={14} />重新生成</button>
+                  <button type="button" className="text-button" disabled={busy} onClick={revokeEscape}>停用入口</button>
+                </div>
+              </>
+            ) : (
+              <div>
+                <button type="button" className="secondary" disabled={busy || !targetUserId} onClick={() => saveEscape(true)}>
+                  {busy ? "生成中…" : "生成逃生入口链接"}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (message: string, tone: "success" | "error" | "info") => void; onDirtyChange: (dirty: boolean) => void }) {
   const [settings, setSettings] = useState<GlobalSetting[]>([]);
   const [draft, setDraft] = useState<Draft>({});
@@ -220,5 +325,6 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
     {section.settings.some((setting) => RATE_LIMIT_KEYS.has(setting.key)) && <RateLimitSettings settings={section.settings} draft={draft} onChange={change} />}
     {section.settings.some((setting) => !RATE_LIMIT_KEYS.has(setting.key)) && <div className="picasso-setting-list">{section.settings.filter((setting) => !RATE_LIMIT_KEYS.has(setting.key)).map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div>}
     {section.subsections.map((subsection) => <div className="picasso-setting-subsection" key={subsection.title}><h3>{subsection.title}</h3><div className="picasso-setting-list">{subsection.settings.map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div></div>)}
+    {activeGroup?.id === "security" && section.title === "人机验证" && <AntiBotEscapeControl onMessage={onMessage} />}
   </section>)}{activeGroup?.id === "notifications" && <TestEmailControl onMessage={onMessage} />}{!settings.length && (loadError ? <div className="empty"><p>设置加载失败，请重试。</p><button type="button" className="secondary" onClick={load}>重新加载</button></div> : loading ? <div className="empty">正在读取设置…</div> : <div className="empty">暂无可配置设置</div>)}</section></div></div>;
 }

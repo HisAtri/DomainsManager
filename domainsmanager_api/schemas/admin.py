@@ -61,3 +61,23 @@ class AdminSessionPageResponse(StrictModel):
     page: int = Field(ge=1)
     page_size: int = Field(ge=1, le=100)
     total: int = Field(ge=0)
+
+
+class AntiBotEscapeAdminOption(StrictModel):
+    id: UUID
+    username: str
+
+
+class AntiBotEscapeResponse(StrictModel):
+    enabled: bool
+    path: str | None
+    url: str | None
+    target_user_id: UUID | None
+    target_username: str | None
+    created_at: datetime | None
+    admin_options: list[AntiBotEscapeAdminOption]
+
+
+class UpdateAntiBotEscapeRequest(StrictModel):
+    target_user_id: UUID
+    regenerate: bool = False

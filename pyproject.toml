@@ -31,6 +31,7 @@ domainsmanager-monitor = "domainsmanager_api.monitor:main"
 domainsmanager-audit-monitor = "domainsmanager_api.audit_monitor:main"
 domainsmanager-expiration-backfill = "domainsmanager_api.expiration_backfill:main"
 domainsmanager-verify-release = "domainsmanager_api.release_verify:main"
+appctl = "domainsmanager_api.appctl:main"
 
 [project.optional-dependencies]
 api = [

@@ -323,6 +323,79 @@ function Brand() {
   );
 }
 
+const escapeTokenFromPath = (): string | null => {
+  const match = location.pathname.match(/^\/escape\/([A-Za-z0-9_-]{16,128})\/?$/);
+  return match ? match[1] : null;
+};
+
+function EscapeLoginPage({
+  token,
+  onSuccess,
+  theme,
+  onToggleTheme,
+}: {
+  token: string;
+  onSuccess: (result: { user: User; tokens: { access_token: string; expires_in: number } }) => void;
+  theme: "light" | "dark";
+  onToggleTheme: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const username = String(form.get("username") || "").trim();
+    const password = String(form.get("password") || "");
+    if (!username || !password) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.login(username, password, undefined, undefined, undefined, token);
+      // 登录成功后立即清理地址栏中的逃生子路径，防止令牌残留在浏览器历史记录中。
+      history.replaceState(null, "", "/#dashboard");
+      onSuccess(result);
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth">
+      <button className="icon-button theme-float" onClick={onToggleTheme} aria-label="切换主题">
+        {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
+      </button>
+      <section className="auth-card">
+        <Brand />
+        <h1>应急逃生登录</h1>
+        <p>此入口免除人机验证，仍需校验账号密码并受频率限制保护。</p>
+        {error && (
+          <div className="form-error" role="alert">
+            <AlertCircle size={16} />
+            {error}
+          </div>
+        )}
+        <form onSubmit={submit}>
+          <label>
+            用户名
+            <input name="username" autoComplete="username" placeholder="输入用户名" required />
+          </label>
+          <label>
+            密码
+            <PasswordField name="password" placeholder="输入密码" autoComplete="current-password" />
+          </label>
+          <button type="submit" className="primary wide" disabled={busy}>
+            {busy ? "正在登录…" : "通过逃生入口登录"}
+          </button>
+        </form>
+      </section>
+      <SiteFooter />
+    </div>
+  );
+}
+
 function EmailVerificationPage() {
   const [message, setMessage] = useState("正在验证邮箱…");
   const submitted = useRef(false);
@@ -580,8 +653,8 @@ export function App() {
   }, [user, applyTimeZone]);
 
   useEffect(() => {
-    // 邮箱验证页为匿名一次性落地页，跳过会话恢复以避免触发无关的 401 刷新与失效提示。
-    if (location.pathname.endsWith("/email/verify")) {
+    // 邮箱验证页与应急逃生登录页为独立匿名落地页，跳过会话恢复以避免触发无关的 401 刷新与失效提示。
+    if (location.pathname.endsWith("/email/verify") || escapeTokenFromPath()) {
       setReady(true);
       return;
     }
@@ -618,8 +691,8 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    // 邮箱验证落地页依赖 location.hash 中的 #token=...，不得执行 SPA 路由守卫覆写。
-    if (location.pathname.endsWith("/email/verify")) return;
+    // 邮箱验证落地页与逃生登录页依赖当前 pathname / hash，不得执行 SPA 路由守卫覆写。
+    if (location.pathname.endsWith("/email/verify") || escapeTokenFromPath()) return;
     const guardHashNavigation = () => {
       const rawPath = hashPath();
       const next = routeFromHash();
@@ -668,12 +741,16 @@ export function App() {
   };
 
   if (location.pathname.endsWith("/email/verify")) return <EmailVerificationPage />;
+  const escapeToken = escapeTokenFromPath();
   if (!ready) {
     return (
       <div className="loading-screen">
         <LoaderCircle className="spin" /> 正在连接服务…
       </div>
     );
+  }
+  if (!user && escapeToken) {
+    return <EscapeLoginPage token={escapeToken} onSuccess={authenticate} theme={theme} onToggleTheme={toggleTheme} />;
   }
   if (!user) return <AuthScreen onSuccess={authenticate} theme={theme} onToggleTheme={toggleTheme} />;
 
@@ -3671,6 +3748,10 @@ const auditEventLabels: Record<string, string> = {
   "admin.user_unbanned": "管理员解除封禁",
   "admin.session_revoked": "管理员撤销用户会话",
   "admin.global_setting_updated": "管理员修改系统设置",
+  "admin.anti_bot_escape_updated": "管理员更新逃生登录入口",
+  "admin.anti_bot_escape_revoked": "管理员停用逃生登录入口",
+  "cli.anti_bot_escape_created": "运维命令生成一次性逃生入口",
+  "auth.escape_login.succeeded": "通过逃生入口登录成功",
   "admin.domain_updated": "管理员修改域名设置",
   "admin.domain_deleted": "管理员移除域名",
 };

@@ -983,6 +983,35 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/settings/anti-bot-escape:
+    get:
+      tags: [Admin settings]
+      operationId: getAntiBotEscape
+      summary: 查询管理员长期逃生登录入口配置
+      responses:
+        '200':
+          description: 当前管理员逃生入口配置与可选管理员列表
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      tags: [Admin settings]
+      operationId: updateAntiBotEscape
+      summary: 创建、更新或重新生成管理员长期逃生登录入口
+      responses:
+        '200':
+          description: 更新后的管理员逃生入口配置
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Admin settings]
+      operationId: deleteAntiBotEscape
+      summary: 停用当前管理员长期逃生登录入口
+      responses:
+        '204':
+          description: 已停用
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /admin/settings/{key}:
     put:
       tags: [Admin settings]
