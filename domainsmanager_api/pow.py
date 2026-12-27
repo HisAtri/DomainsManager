@@ -27,9 +27,7 @@ from altcha.v2 import _sign_challenge_v2
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
 from domainsmanager_api.rate_limit import enforce_anonymous_ip_rate_limit
-from domainsmanager_persistence.models import GlobalSetting
 
 logger = logging.getLogger("domainsmanager.pow")
 
@@ -279,35 +277,6 @@ def _reject_pow() -> None:
     )
 
 
-async def _load_pow_settings(
-    session: AsyncSession, request: Request
-) -> tuple[str, str, str, int, int]:
-    keys = (
-        "anti_bot_mode",
-        "pow_mode",
-        "pow_difficulty",
-        "pow_pool_size",
-        "pow_pool_refill_threshold_percent",
-    )
-    values: dict[str, object] = {}
-    for key in keys:
-        row = await session.get(GlobalSetting, key)
-        definition = GLOBAL_SETTING_BY_KEY[key]
-        if row is None:
-            values[key] = definition.default(request.app.state.settings)
-        elif definition.kind == "integer":
-            values[key] = int(row.value)
-        else:
-            values[key] = str(row.value)
-    return (
-        str(values["anti_bot_mode"]),
-        str(values["pow_mode"]),
-        str(values["pow_difficulty"]),
-        int(values["pow_pool_size"]),
-        int(values["pow_pool_refill_threshold_percent"]),
-    )
-
-
 @router.get("/pow", operation_id="getPowChallenge")
 async def issue_pow_challenge(
     operation: PowOperation,
@@ -315,24 +284,12 @@ async def issue_pow_challenge(
 ) -> dict:
     """下发绑定操作类型与 128-bit 随机 ID 的 ALTCHA 工作量证明挑战。"""
     await enforce_anonymous_ip_rate_limit(request, "anti_bot:pow:ip", "normal")
-    async with request.app.state.resources.sessions() as session:
-        (
-            anti_bot_mode,
-            pow_mode,
-            pow_difficulty,
-            pool_size,
-            refill_percent,
-        ) = await _load_pow_settings(session, request)
-    if anti_bot_mode == "disabled" or pow_mode == "disabled":
+    # 复用 Resources 的节流指纹策略缓存，避免每次请求执行 5 次串行 DB SELECT。
+    policies = await request.app.state.resources.ensure_fresh_policies()
+    if policies.anti_bot_mode == "disabled" or policies.pow_mode == "disabled":
         raise HTTPException(404)
 
     pool: DeterministicPowPool = request.app.state.resources.pow_pool
-    pool.configure(
-        enabled=True,
-        difficulty=pow_difficulty,
-        pool_size=pool_size,
-        refill_threshold_percent=refill_percent,
-    )
     expires_at = datetime.now(UTC) + timedelta(seconds=_CHALLENGE_TTL_SECONDS)
     # 显式写入 128-bit 随机 ID 与操作名，配合 HMAC 签名、过期时间及一次性消费实现防重放与操作隔离。
     metadata = {"id": secrets.token_hex(16), "operation": operation}
@@ -356,7 +313,9 @@ async def issue_pow_challenge(
         return challenge.to_dict()
 
     # 池空或禁用预生成时回退到非确定性挑战（下发 0 PBKDF2，校验自动走工作线程慢路径）。
-    fallback_cost = _FALLBACK_COSTS.get(pow_difficulty, _FALLBACK_COSTS["medium"])
+    fallback_cost = _FALLBACK_COSTS.get(
+        policies.pow_difficulty, _FALLBACK_COSTS["medium"]
+    )
     challenge = create_challenge(
         algorithm=_ALGORITHM,
         cost=fallback_cost,
@@ -368,11 +327,12 @@ async def issue_pow_challenge(
 
 
 async def verify_pow(
-    request: Request, session: AsyncSession, operation: PowOperation
+    request: Request, session: AsyncSession | None, operation: PowOperation
 ) -> None:
     """校验请求头中的 `X-PoW-Payload`，优先走 Deterministic 快路径（纯 HMAC 验签）。"""
-    _, pow_mode, _, _, _ = await _load_pow_settings(session, request)
-    if pow_mode == "disabled":
+    del session
+    policies = await request.app.state.resources.ensure_fresh_policies()
+    if policies.pow_mode == "disabled":
         return
     pow_payload = (request.headers.get(POW_HEADER_NAME) or "").strip()
     if not pow_payload or len(pow_payload) > _MAX_POW_HEADER_LENGTH:

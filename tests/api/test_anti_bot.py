@@ -710,3 +710,41 @@ async def test_deterministic_pow_pool_fast_path_refill_fallback_and_validation(
         # 切换难度或容量设为 0 时立即清理旧库存，避免下发旧难度对象。
         save_settings({"pow_pool_size": 0})
         assert pool.size == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_pow_and_captcha_reuse_policy_cache_without_per_key_queries(
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy import event
+
+    client = await make_client(tmp_path)
+    with client:
+        enable_pow(client)
+        pow_header = solve_pow(client, "captcha")
+
+        statements: list[str] = []
+
+        def on_before_execute(
+            _conn, _cursor, statement: str, _params, _context, _executemany
+        ) -> None:
+            if "global_setting" in statement:
+                statements.append(statement)
+
+        sync_engine = client.app.state.resources.engine.sync_engine
+        event.listen(sync_engine, "before_cursor_execute", on_before_execute)
+        try:
+            # 策略缓存命中窗口内，下发 PoW 与下发图形验证码（含 PoW 校验）均不应触发任何 global_setting 查询。
+            assert client.get("/api/v1/anti-bot/pow?operation=login").status_code == 200
+            assert (
+                client.get(
+                    "/api/v1/anti-bot/captcha?operation=login",
+                    headers={"X-PoW-Payload": pow_header},
+                ).status_code
+                == 200
+            )
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", on_before_execute)
+
+        assert statements == []

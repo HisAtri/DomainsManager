@@ -13,21 +13,18 @@ import io
 import json
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Literal
 
 import httpx
 from captcha.image import ImageCaptcha
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from PIL import Image
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domainsmanager_api.dependencies import get_session
-from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
 from domainsmanager_api.pow import verify_pow
 from domainsmanager_api.rate_limit import enforce_anonymous_ip_rate_limit
-from domainsmanager_persistence.models import GlobalSetting
 
 Operation = Literal["register", "login", "create_domain", "refresh_domain"]
 router = APIRouter(prefix="/anti-bot", tags=["Anti-bot"])
@@ -72,29 +69,6 @@ def _render_captcha_png(
     return output.getvalue()
 
 
-async def config(session: AsyncSession, request: Request) -> dict[str, object]:
-    keys = (
-        "anti_bot_mode",
-        "captcha_rotate",
-        "captcha_offset",
-        "captcha_warp",
-        "turnstile_site_key",
-        "turnstile_secret_key",
-    )
-    rows = {key: await session.get(GlobalSetting, key) for key in keys}
-    result: dict[str, object] = {}
-    for key in keys:
-        row, definition = rows[key], GLOBAL_SETTING_BY_KEY[key]
-        if row is None:
-            value = definition.default(request.app.state.settings)
-        elif definition.kind == "boolean":
-            value = row.value == "true"
-        else:
-            value = row.value
-        result[key] = value
-    return result
-
-
 def reject() -> None:
     raise HTTPException(
         422,
@@ -113,26 +87,26 @@ def reject() -> None:
 async def captcha(
     operation: Operation,
     request: Request,
-    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> CaptchaChallenge:
     await enforce_anonymous_ip_rate_limit(request, "anti_bot:captcha:ip", "normal")
-    settings = await config(session, request)
-    if settings["anti_bot_mode"] != "image_captcha" or operation not in {
+    # 复用 Resources 的节流指纹策略缓存，避免单次请求串行查库 6~11 次。
+    policies = await request.app.state.resources.ensure_fresh_policies()
+    if policies.anti_bot_mode != "image_captcha" or operation not in {
         "register",
         "login",
     }:
         raise HTTPException(404)
     # 下发图形验证码属于较高 CPU 成本操作，先通过 PoW 算力速率限制门卫再渲染图片。
-    await verify_pow(request, session, "captcha")
+    await verify_pow(request, None, "captcha")
     answer = "".join(
         secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(5)
     )
     png_bytes = await asyncio.to_thread(
         _render_captcha_png,
         answer,
-        rotate=bool(settings["captcha_rotate"]),
-        offset=bool(settings["captcha_offset"]),
-        warp=bool(settings["captcha_warp"]),
+        rotate=policies.captcha_rotate,
+        offset=policies.captcha_offset,
+        warp=policies.captcha_warp,
     )
     expires_at = int(
         (datetime.now(UTC) + timedelta(seconds=_CHALLENGE_TTL_SECONDS)).timestamp()
@@ -155,15 +129,15 @@ async def captcha(
 
 async def verify(
     request: Request,
-    session: AsyncSession,
+    session: AsyncSession | None,
     operation: Operation,
     *,
     captcha_token: str | None = None,
     captcha_answer: str | None = None,
     turnstile_token: str | None = None,
 ) -> None:
-    settings = await config(session, request)
-    mode = settings["anti_bot_mode"]
+    policies = await request.app.state.resources.ensure_fresh_policies()
+    mode = policies.anti_bot_mode
     if mode == "disabled":
         return
     rate_limiter = request.app.state.resources.rate_limiter
@@ -201,7 +175,7 @@ async def verify(
     # Turnstile 模式下先过 PoW 算力门卫，阻止客户端发海量无效令牌迫使服务端高频请求 Cloudflare siteverify。
     await verify_pow(request, session, operation)
     if (
-        not settings["turnstile_secret_key"]
+        not policies.turnstile_secret_key
         or not turnstile_token
         or len(turnstile_token) > _MAX_TURNSTILE_TOKEN_LENGTH
     ):
@@ -212,7 +186,7 @@ async def verify(
             response = await client.post(
                 "https://challenges.cloudflare.com/turnstile/v0/siteverify",
                 data={
-                    "secret": settings["turnstile_secret_key"],
+                    "secret": policies.turnstile_secret_key,
                     "response": turnstile_token,
                 },
             )
