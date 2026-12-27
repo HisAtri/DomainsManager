@@ -295,6 +295,32 @@ class SqlAlchemyTaskRepository:
         *,
         next_check_at: datetime | None = None,
     ) -> RefreshTaskRecord | None:
+        # 域名在任务运行期间被软删除且 Worker 崩溃导致租约过期时，直接收口为 domain_deleted，
+        # 避免因 claim() 过滤 deleted_at 而永远滞留 running 并持续触发租约过期告警。
+        deleted_domain_ids = select(ManagedDomain.id).where(
+            ManagedDomain.deleted_at.is_not(None)
+        )
+        await self._session.execute(
+            update(DomainRefreshTask)
+            .where(
+                DomainRefreshTask.status == "running",
+                DomainRefreshTask.lease_until.is_not(None),
+                DomainRefreshTask.lease_until <= now,
+                DomainRefreshTask.managed_domain_id.in_(deleted_domain_ids),
+            )
+            .values(
+                status="info",
+                error_code=None,
+                error_message=None,
+                result_code="domain_deleted",
+                result_message="Domain was deleted before refresh completed",
+                completed_at=now,
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=now,
+            )
+        )
         # 租约过期且已耗尽 max_attempts 的任务直接收口为 failed，防止毒丸任务无限重领死循环。
         exhausted_domain_ids = (
             (

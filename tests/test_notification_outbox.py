@@ -902,3 +902,155 @@ async def test_query_failed_notification_only_enqueued_on_terminal_failure(
             )
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_expired_running_tasks_and_outbox_for_deleted_or_disabled_are_reaped(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_persistence.models import DomainRefreshTask
+
+    database = sqlite_database(tmp_path / "reap-inactive.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    user_id, deleted_domain_id, rule_id, check_id, task_id, outbox_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="reap-user",
+                    username_normalized="reap-user",
+                    password_hash="hash",
+                    email="reap@example.test",
+                    email_verified_at=now,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=deleted_domain_id,
+                    user_id=user_id,
+                    name_ascii="gone.com",
+                    name_unicode="gone.com",
+                    registrable_domain="gone.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=2,
+                    created_at=now,
+                    updated_at=now,
+                    deleted_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=rule_id,
+                    user_id=user_id,
+                    event_type="domain.status_changed",
+                    channel="webhook",
+                    webhook_name="Disabled hook",
+                    channel_config={"webhook_url": "https://hooks.example.test/x"},
+                    is_enabled=False,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                DomainCheck.__table__.insert().values(
+                    id=check_id,
+                    managed_domain_id=deleted_domain_id,
+                    checked_at=now,
+                    outcome="success",
+                    changed_fields=[],
+                    is_stale=False,
+                    created_at=now,
+                )
+            )
+            await connection.execute(
+                DomainRefreshTask.__table__.insert().values(
+                    id=task_id,
+                    user_id=user_id,
+                    managed_domain_id=deleted_domain_id,
+                    status="running",
+                    origin="manual",
+                    force_refresh=False,
+                    attempt_count=1,
+                    max_attempts=5,
+                    available_at=now - timedelta(minutes=5),
+                    lease_token=uuid4(),
+                    lease_owner="dead-worker",
+                    lease_until=now - timedelta(seconds=10),
+                    created_at=now - timedelta(minutes=5),
+                    updated_at=now - timedelta(minutes=5),
+                )
+            )
+            await connection.execute(
+                NotificationOutbox.__table__.insert().values(
+                    id=outbox_id,
+                    notification_rule_id=rule_id,
+                    managed_domain_id=deleted_domain_id,
+                    domain_check_id=check_id,
+                    deduplication_key="reap:expired",
+                    event_type="domain.status_changed",
+                    payload={"type": "domain.status_changed"},
+                    status="running",
+                    attempt_count=1,
+                    available_at=now - timedelta(minutes=5),
+                    lease_token=uuid4(),
+                    lease_owner="dead-notifier",
+                    lease_until=now - timedelta(seconds=10),
+                    created_at=now - timedelta(minutes=5),
+                    updated_at=now - timedelta(minutes=5),
+                )
+            )
+
+        async with factory() as uow:
+            assert await uow.tasks.claim("w2", now, now + timedelta(minutes=5)) is None
+            assert (
+                await uow.notifications.claim_outbox(
+                    "n2", now, now + timedelta(minutes=5), max_attempts=5
+                )
+                is None
+            )
+            await uow.commit()
+
+        async with engine.connect() as connection:
+            task_row = (
+                await connection.execute(
+                    select(
+                        DomainRefreshTask.status,
+                        DomainRefreshTask.result_code,
+                        DomainRefreshTask.lease_until,
+                    ).where(DomainRefreshTask.id == task_id)
+                )
+            ).one()
+            assert task_row == ("info", "domain_deleted", None)
+            outbox_row = (
+                await connection.execute(
+                    select(
+                        NotificationOutbox.status,
+                        NotificationOutbox.outcome,
+                        NotificationOutbox.lease_until,
+                    ).where(NotificationOutbox.id == outbox_id)
+                )
+            ).one()
+            assert outbox_row == ("skipped", "suppressed", None)
+    finally:
+        await engine.dispose()

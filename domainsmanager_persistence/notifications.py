@@ -164,6 +164,38 @@ class SqlAlchemyNotificationRuleRepository:
         *,
         max_attempts: int | None = None,
     ) -> OutboxMessage | None:
+        # 域名已软删除或通知规则已停用/软删除且租约过期时，直接收口为 skipped，
+        # 避免因 claim_outbox() 过滤而永久滞留 running 并触发租约过期告警。
+        deleted_domain_ids = select(ManagedDomain.id).where(
+            ManagedDomain.deleted_at.is_not(None)
+        )
+        inactive_rule_ids = select(NotificationRule.id).where(
+            or_(
+                NotificationRule.is_enabled.is_(False),
+                NotificationRule.deleted_at.is_not(None),
+            )
+        )
+        await self._session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.status == "running",
+                NotificationOutbox.lease_until.is_not(None),
+                NotificationOutbox.lease_until <= now,
+                or_(
+                    NotificationOutbox.managed_domain_id.in_(deleted_domain_ids),
+                    NotificationOutbox.notification_rule_id.in_(inactive_rule_ids),
+                ),
+            )
+            .values(
+                status="skipped",
+                outcome="suppressed",
+                last_error="Domain deleted or rule disabled before delivery completed",
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=now,
+            )
+        )
         if max_attempts is not None:
             # 租约过期且已耗尽最大重试次数的通知直接转入 dead_letter，避免毒丸消息无限重领。
             await self._session.execute(
