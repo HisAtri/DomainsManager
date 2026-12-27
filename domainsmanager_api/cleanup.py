@@ -8,21 +8,24 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from domainsmanager_api.settings import get_settings
 from domainsmanager_persistence.db import create_engine, create_session_factory
 from domainsmanager_persistence.models import (
+    AntiBotEscapeToken,
     AuthRefreshToken,
     AuthSession,
     DomainCheck,
     DomainRefreshTask,
     EmailVerificationChallenge,
+    EndpointRequestGate,
     IdempotencyRecord,
     LookupCacheHead,
     LookupRecord,
     LookupRefreshLease,
+    ManagedDomain,
     NotificationOutbox,
     OAuthAuthorizationAttempt,
     SecurityAuditEvent,
@@ -38,8 +41,26 @@ TARGETS = (
     "leases",
     "email_verifications",
     "oauth_attempts",
+    "escape_tokens",
+    "endpoint_gates",
     "checks",
     "lookup_records",
+)
+# 按外键与引用依赖拓扑排序执行删除，避免同一次清理先删 checks 后因仍被 tasks/notifications 引用而漏删。
+_EXECUTION_ORDER = (
+    "tasks",
+    "notifications",
+    "checks",
+    "lookup_records",
+    "sessions",
+    "refresh_tokens",
+    "idempotency",
+    "audit",
+    "leases",
+    "email_verifications",
+    "oauth_attempts",
+    "escape_tokens",
+    "endpoint_gates",
 )
 TERMINAL_TASK_STATUSES = ("success", "info", "warning", "failed")
 TERMINAL_NOTIFICATION_STATUSES = ("sent", "dead_letter", "skipped")
@@ -61,21 +82,53 @@ def parse_before(value: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def cleanup_statements(before: datetime) -> dict[str, object]:
+def cleanup_statements(
+    before: datetime, *, now: datetime | None = None
+) -> dict[str, object]:
+    effective_now = now or datetime.now(UTC)
+    active_expiration_dedup = (
+        (NotificationOutbox.event_type == "domain.expiration_warning")
+        & (NotificationOutbox.status == "sent")
+        & exists().where(
+            ManagedDomain.id == NotificationOutbox.managed_domain_id,
+            ManagedDomain.deleted_at.is_(None),
+            ManagedDomain.registrar_expires_at.is_not(None),
+            ManagedDomain.registrar_expires_at > effective_now,
+        )
+    )
     return {
         "sessions": AuthSession.absolute_expires_at < before,
         "refresh_tokens": AuthRefreshToken.expires_at < before,
         "idempotency": IdempotencyRecord.expires_at < before,
-        "tasks": DomainRefreshTask.completed_at < before,
-        "notifications": NotificationOutbox.updated_at < before,
+        "tasks": (DomainRefreshTask.completed_at < before)
+        & DomainRefreshTask.status.in_(TERMINAL_TASK_STATUSES),
+        # 保留尚未过期域名的已发送到期预警去重键，避免清理后下次调度周期重复告警。
+        "notifications": (NotificationOutbox.updated_at < before)
+        & NotificationOutbox.status.in_(TERMINAL_NOTIFICATION_STATUSES)
+        & ~active_expiration_dedup,
         "audit": SecurityAuditEvent.occurred_at < before,
         "leases": LookupRefreshLease.lease_until < before,
         "email_verifications": EmailVerificationChallenge.expires_at < before,
         "oauth_attempts": OAuthAuthorizationAttempt.expires_at < before,
-        # 仅清理不再被刷新任务引用的历史检查记录，避免破坏任务外键与结果溯源。
+        "escape_tokens": or_(
+            AntiBotEscapeToken.expires_at < before,
+            AntiBotEscapeToken.revoked_at < before,
+            AntiBotEscapeToken.consumed_at < before,
+        ),
+        "endpoint_gates": (EndpointRequestGate.updated_at < before)
+        & or_(
+            EndpointRequestGate.blocked_until.is_(None),
+            EndpointRequestGate.blocked_until < before,
+        )
+        & or_(
+            EndpointRequestGate.lease_until.is_(None),
+            EndpointRequestGate.lease_until < before,
+        ),
+        # 同时排除被刷新任务与通知 Outbox 引用的检查记录，防止 ON DELETE CASCADE 误删活跃通知。
         "checks": (DomainCheck.checked_at < before)
         & ~exists().where(DomainRefreshTask.domain_check_id == DomainCheck.id)
-        & ~exists().where(DomainRefreshTask.source_check_id == DomainCheck.id),
+        & ~exists().where(DomainRefreshTask.source_check_id == DomainCheck.id)
+        & ~exists().where(NotificationOutbox.domain_check_id == DomainCheck.id),
         # 仅清理已过期且不再被缓存头或检查记录引用的原始查询快照，控制存储无限增长。
         "lookup_records": (LookupRecord.fresh_until < before)
         & ~exists().where(LookupCacheHead.record_id == LookupRecord.id)
@@ -94,6 +147,8 @@ def cleanup_models() -> dict[str, type]:
         "leases": LookupRefreshLease,
         "email_verifications": EmailVerificationChallenge,
         "oauth_attempts": OAuthAuthorizationAttempt,
+        "escape_tokens": AntiBotEscapeToken,
+        "endpoint_gates": EndpointRequestGate,
         "checks": DomainCheck,
         "lookup_records": LookupRecord,
     }
@@ -105,33 +160,33 @@ async def run_cleanup(
     before: datetime,
     targets: Sequence[str],
     apply: bool,
+    now: datetime | None = None,
 ) -> list[CleanupResult]:
     selected = tuple(dict.fromkeys(targets))
     unknown = set(selected) - set(TARGETS)
     if unknown:
         raise ValueError(f"unknown cleanup targets: {sorted(unknown)}")
-    statements = cleanup_statements(before)
+    ordered = tuple(target for target in _EXECUTION_ORDER if target in selected)
+    statements = cleanup_statements(before, now=now)
     models = cleanup_models()
-    filters = {
-        "tasks": statements["tasks"]
-        & DomainRefreshTask.status.in_(TERMINAL_TASK_STATUSES),
-        "notifications": statements["notifications"]
-        & NotificationOutbox.status.in_(TERMINAL_NOTIFICATION_STATUSES),
-    }
     results: list[CleanupResult] = []
     async with sessions() as session, session.begin():
-        for target in selected:
+        for target in ordered:
             model = models[target]
-            condition = filters.get(target, statements[target])
-            count = await session.scalar(
-                select(func.count()).select_from(model).where(condition)
-            )
-            results.append(CleanupResult(target=target, count=count or 0))
-        if apply:
-            for target in selected:
-                model = models[target]
-                condition = filters.get(target, statements[target])
-                await session.execute(delete(model).where(condition))
+            condition = statements[target]
+            if apply:
+                result = await session.execute(delete(model).where(condition))
+                count = max(0, int(result.rowcount or 0))
+            else:
+                count = int(
+                    (
+                        await session.scalar(
+                            select(func.count()).select_from(model).where(condition)
+                        )
+                    )
+                    or 0
+                )
+            results.append(CleanupResult(target=target, count=count))
     return results
 
 

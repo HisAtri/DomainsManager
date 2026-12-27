@@ -91,3 +91,257 @@ async def test_cleanup_is_dry_run_until_apply(tmp_path) -> None:
             assert events == ["new_event"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_cleanup_protects_active_outbox_and_expiration_dedup_and_adds_new_targets(
+    tmp_path,
+) -> None:
+    from domainsmanager_persistence.models import (
+        AntiBotEscapeToken,
+        DomainCheck,
+        DomainRefreshTask,
+        EndpointRequestGate,
+        ManagedDomain,
+        NotificationOutbox,
+        NotificationRule,
+    )
+
+    database = sqlite_database(tmp_path / "cleanup-guards.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    sessions = create_session_factory(engine)
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    before = now - timedelta(days=1)
+    old_ts = now - timedelta(days=10)
+    user_id, active_domain_id, expired_domain_id, rule_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    active_check_id, free_check_id, task_id = uuid4(), uuid4(), uuid4()
+    active_dedup_outbox_id, expired_outbox_id, pending_outbox_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    expired_escape_id, active_escape_id = uuid4(), uuid4()
+    try:
+        async with sessions.begin() as session:
+            session.add(
+                AppUser(
+                    id=user_id,
+                    username="guard-user",
+                    username_normalized="guard-user",
+                    password_hash="hash",
+                    password_changed_at=old_ts,
+                    created_at=old_ts,
+                    updated_at=old_ts,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    ManagedDomain(
+                        id=active_domain_id,
+                        user_id=user_id,
+                        name_ascii="still-active.com",
+                        name_unicode="still-active.com",
+                        registrable_domain="still-active.com",
+                        public_suffix="com",
+                        tld="com",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=True,
+                        registrar_expires_at=now + timedelta(days=10),
+                        version=1,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                    ManagedDomain(
+                        id=expired_domain_id,
+                        user_id=user_id,
+                        name_ascii="already-expired.com",
+                        name_unicode="already-expired.com",
+                        registrable_domain="already-expired.com",
+                        public_suffix="com",
+                        tld="com",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=True,
+                        registrar_expires_at=now - timedelta(days=5),
+                        version=1,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                NotificationRule(
+                    id=rule_id,
+                    user_id=user_id,
+                    event_type="domain.expiration_warning",
+                    days_before=30,
+                    channel="webhook",
+                    webhook_name="Hook",
+                    channel_config={"webhook_url": "https://hooks.example.test"},
+                    is_enabled=True,
+                    created_at=old_ts,
+                    updated_at=old_ts,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    DomainCheck(
+                        id=active_check_id,
+                        managed_domain_id=active_domain_id,
+                        checked_at=old_ts,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts,
+                    ),
+                    DomainCheck(
+                        id=free_check_id,
+                        managed_domain_id=expired_domain_id,
+                        checked_at=old_ts,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                DomainRefreshTask(
+                    id=task_id,
+                    user_id=user_id,
+                    managed_domain_id=expired_domain_id,
+                    status="success",
+                    origin="manual",
+                    force_refresh=False,
+                    attempt_count=1,
+                    max_attempts=5,
+                    available_at=old_ts,
+                    completed_at=old_ts,
+                    domain_check_id=free_check_id,
+                    created_at=old_ts,
+                    updated_at=old_ts,
+                )
+            )
+            session.add_all(
+                [
+                    NotificationOutbox(
+                        id=active_dedup_outbox_id,
+                        notification_rule_id=rule_id,
+                        managed_domain_id=active_domain_id,
+                        domain_check_id=active_check_id,
+                        deduplication_key="dedup:active",
+                        event_type="domain.expiration_warning",
+                        payload={"type": "domain.expiration_warning"},
+                        status="sent",
+                        attempt_count=1,
+                        available_at=old_ts,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                    NotificationOutbox(
+                        id=pending_outbox_id,
+                        notification_rule_id=rule_id,
+                        managed_domain_id=active_domain_id,
+                        domain_check_id=active_check_id,
+                        deduplication_key="dedup:pending",
+                        event_type="domain.status_changed",
+                        payload={"type": "domain.status_changed"},
+                        status="pending",
+                        attempt_count=0,
+                        available_at=old_ts,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                    NotificationOutbox(
+                        id=expired_outbox_id,
+                        notification_rule_id=rule_id,
+                        managed_domain_id=expired_domain_id,
+                        domain_check_id=free_check_id,
+                        deduplication_key="dedup:expired",
+                        event_type="domain.expiration_warning",
+                        payload={"type": "domain.expiration_warning"},
+                        status="sent",
+                        attempt_count=1,
+                        available_at=old_ts,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                ]
+            )
+            session.add_all(
+                [
+                    AntiBotEscapeToken(
+                        id=expired_escape_id,
+                        kind="one_time_emergency",
+                        token_hash="a" * 64,
+                        expires_at=old_ts,
+                        created_at=old_ts,
+                    ),
+                    AntiBotEscapeToken(
+                        id=active_escape_id,
+                        kind="persistent_admin",
+                        token_hash="b" * 64,
+                        token_value="secret-val",
+                        target_user_id=user_id,
+                        created_at=now,
+                    ),
+                    EndpointRequestGate(
+                        protocol="rdap",
+                        endpoint="https://rdap.example.test/",
+                        blocked_until=old_ts,
+                        failure_count=1,
+                        updated_at=old_ts,
+                    ),
+                ]
+            )
+
+        # 刻意将 checks 放在参数最前，验证拓扑序（tasks -> notifications -> checks）与真实 rowcount 计数。
+        results = await run_cleanup(
+            sessions,
+            before=before,
+            targets=(
+                "checks",
+                "notifications",
+                "tasks",
+                "escape_tokens",
+                "endpoint_gates",
+            ),
+            apply=True,
+            now=now,
+        )
+        by_target = {r.target: r.count for r in results}
+        assert by_target == {
+            "tasks": 1,
+            "notifications": 1,
+            "checks": 1,
+            "escape_tokens": 1,
+            "endpoint_gates": 1,
+        }
+
+        async with sessions() as session:
+            # 未过期域名的到期预警去重键、pending 通知及其引用 check 必须全部保留。
+            assert (
+                await session.get(NotificationOutbox, active_dedup_outbox_id)
+                is not None
+            )
+            assert await session.get(NotificationOutbox, pending_outbox_id) is not None
+            assert await session.get(DomainCheck, active_check_id) is not None
+            assert await session.get(AntiBotEscapeToken, active_escape_id) is not None
+            # 已过期项均已清除。
+            assert await session.get(NotificationOutbox, expired_outbox_id) is None
+            assert await session.get(DomainCheck, free_check_id) is None
+            assert await session.get(AntiBotEscapeToken, expired_escape_id) is None
+    finally:
+        await engine.dispose()
