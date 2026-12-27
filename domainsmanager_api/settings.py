@@ -108,6 +108,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "cors_origins cannot include '*' when credentials are enabled"
             )
+        if self.refresh_cookie_samesite == "none" and not self.refresh_cookie_secure:
+            raise ValueError(
+                "refresh_cookie_secure must be true when refresh_cookie_samesite is 'none'"
+            )
         return self
 
 

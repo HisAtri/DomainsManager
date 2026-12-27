@@ -53,6 +53,15 @@ class RequestIdMiddleware:
                 status_code = message["status"]
                 response_headers = list(message.get("headers", []))
                 response_headers.append((self.header_bytes, request_id.encode("ascii")))
+                existing_names = {name.lower() for name, _ in response_headers}
+                # 统一注入基础浏览器安全响应头，避免点击劫持、MIME 嗅探与 Referer 泄露。
+                for header_key, header_val in (
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                ):
+                    if header_key not in existing_names:
+                        response_headers.append((header_key, header_val))
                 message["headers"] = response_headers
             await send(message)
 

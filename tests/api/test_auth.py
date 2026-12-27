@@ -451,6 +451,44 @@ async def test_profile_email_update_enforces_verification_resend_cooldown(
 
 @pytest.mark.asyncio
 @pytest.mark.api
+async def test_refresh_and_logout_reject_cross_site_origin(tmp_path: Path) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={"username": "csrf-user", "password": "password123"},
+        )
+        assert registered.status_code == 201
+
+        cross_refresh = client.post(
+            "/api/v1/auth/token/refresh",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert cross_refresh.status_code == 403
+        assert cross_refresh.json()["code"] == "csrf_origin_mismatch"
+
+        cross_logout = client.post(
+            "/api/v1/auth/logout",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert cross_logout.status_code == 403
+        assert cross_logout.json()["code"] == "csrf_origin_mismatch"
+
+        same_refresh = client.post(
+            "/api/v1/auth/token/refresh",
+            headers={"Origin": "http://testserver"},
+        )
+        assert same_refresh.status_code == 200
+
+        same_logout = client.post(
+            "/api/v1/auth/logout",
+            headers={"Origin": "http://testserver"},
+        )
+        assert same_logout.status_code == 204
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
 async def test_default_bootstrap_admin_logs_random_password_once(
     tmp_path: Path,
 ) -> None:

@@ -4,8 +4,10 @@ import hashlib
 import logging
 import smtplib
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_api.anti_bot import verify as verify_anti_bot
@@ -63,7 +65,7 @@ from domainsmanager_application.services import (
     TokenPair,
     UsernameTakenError,
 )
-from domainsmanager_persistence.models import AppUser
+from domainsmanager_persistence.models import AppUser, GlobalSetting
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -361,6 +363,61 @@ async def login(
     return auth_response(result)
 
 
+def _parse_origin(value: str | None) -> tuple[str, str] | None:
+    if not value:
+        return None
+    parsed = urlsplit(value.strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return parsed.scheme.lower(), parsed.netloc.lower()
+
+
+async def _verify_cookie_csrf_origin(request: Request, session: AsyncSession) -> None:
+    """对依赖 Refresh Cookie 的状态变更接口执行同源 Origin/Referer 校验。
+
+    非浏览器客户端通常不携带 Origin/Referer，予以放行；
+    一旦浏览器携带跨站来源则拒绝，防止 SameSite=None 或同根子域场景下的登出/轮换 CSRF。
+    """
+    raw_origin = request.headers.get("origin")
+    raw_referer = request.headers.get("referer")
+    candidate = raw_origin if raw_origin is not None else raw_referer
+    if not candidate:
+        return
+    parsed = _parse_origin(candidate)
+    if parsed is None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "csrf_origin_mismatch",
+                "message": "cross-site request origin is not allowed",
+            },
+        )
+    origin_scheme, origin_host = parsed
+    allowed_origins: set[tuple[str, str]] = set()
+    for configured in request.app.state.settings.cors_origins:
+        normalized = _parse_origin(configured)
+        if normalized is not None:
+            allowed_origins.add(normalized)
+    site_url_value = await session.scalar(
+        select(GlobalSetting.value).where(GlobalSetting.key == "site_url")
+    )
+    site_origin = _parse_origin(site_url_value)
+    if site_origin is not None:
+        allowed_origins.add(site_origin)
+    if (origin_scheme, origin_host) in allowed_origins:
+        return
+    request_host = (request.headers.get("host") or "").strip().lower()
+    if request_host and origin_host == request_host:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "code": "csrf_origin_mismatch",
+            "message": "cross-site request origin is not allowed",
+        },
+    )
+
+
 @router.post(
     "/logout",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -371,7 +428,9 @@ async def logout(
     response: Response,
     auth: AuthServiceDependency,
     context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
+    await _verify_cookie_csrf_origin(request, session)
     token = request.cookies.get(request.app.state.settings.refresh_cookie_name)
     if token is not None:
         await auth.logout(token, context)
@@ -388,7 +447,9 @@ async def refresh_token(
     response: Response,
     auth: AuthServiceDependency,
     context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> TokenPairResponse:
+    await _verify_cookie_csrf_origin(request, session)
     await enforce_anonymous_ip_rate_limit(request, "auth:refresh:ip", "normal")
     token = request.cookies.get(request.app.state.settings.refresh_cookie_name)
     if token is None:

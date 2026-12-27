@@ -99,3 +99,20 @@ def test_bootstrap_admin_settings_must_be_configured_together(
             bootstrap_admin_username=username,
             bootstrap_admin_password=password,
         )
+
+
+@pytest.mark.unit
+def test_samesite_none_requires_secure_cookie() -> None:
+    with pytest.raises(ValidationError, match="refresh_cookie_secure"):
+        Settings(
+            _env_file=None,
+            refresh_cookie_samesite="none",
+            refresh_cookie_secure=False,
+        )
+    valid = Settings(
+        _env_file=None,
+        refresh_cookie_samesite="none",
+        refresh_cookie_secure=True,
+    )
+    assert valid.refresh_cookie_samesite == "none"
+    assert valid.refresh_cookie_secure is True
