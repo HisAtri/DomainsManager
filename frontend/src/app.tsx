@@ -3337,6 +3337,225 @@ function SettingsPage({
   );
 }
 
+function CreateAdminUserButton({ onCreated }: { onCreated: (user: AdminUser) => Promise<void> | void }) {
+  const [open, setOpen] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<"user" | "admin">("user");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reset = () => {
+    setUsername("");
+    setPassword("");
+    setEmail("");
+    setRole("user");
+    setError(null);
+  };
+
+  const changeOpen = (value: boolean) => {
+    if (busy) return;
+    setOpen(value);
+    if (!value) reset();
+  };
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedUsername = username.trim();
+    if (trimmedUsername.length < 3) {
+      setError("用户名至少需要 3 个字符。");
+      return;
+    }
+    if (password.length < 6) {
+      setError("密码至少需要 6 个字符。");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await api.createAdminUser({
+        username: trimmedUsername,
+        password,
+        email: email.trim() || null,
+        role,
+      });
+      await onCreated(created);
+      setOpen(false);
+      reset();
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog.Root open={open} onOpenChange={changeOpen}>
+      <Dialog.Trigger asChild>
+        <button type="button" className="primary">
+          <Plus size={16} />
+          新建用户
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="overlay" />
+        <Dialog.Content className="dialog action-dialog">
+          <Dialog.Close className="dialog-close" disabled={busy} aria-label="关闭">
+            <X size={18} />
+          </Dialog.Close>
+          <div className="action-dialog-heading">
+            <span>
+              <UserCog size={20} />
+            </span>
+            <div>
+              <Dialog.Title>新建用户</Dialog.Title>
+              <Dialog.Description>管理员手动创建账号不受公开注册开关限制。</Dialog.Description>
+            </div>
+          </div>
+          <form className="dialog-form" onSubmit={submit}>
+            {error && <div className="form-error">{error}</div>}
+            <label className="field-label">
+              用户名
+              <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" placeholder="例如 alice" required />
+            </label>
+            <label className="field-label">
+              初始密码
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" placeholder="至少 6 个字符" required />
+            </label>
+            <label className="field-label">
+              邮箱地址（可选）
+              <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" />
+            </label>
+            <label className="field-label">
+              角色
+              <SelectMenu
+                aria-label="新用户角色"
+                value={role}
+                onChange={(value) => setRole(value as "user" | "admin")}
+                options={[
+                  { value: "user", label: "普通用户" },
+                  { value: "admin", label: "管理员" },
+                ]}
+              />
+            </label>
+            <div className="dialog-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => changeOpen(false)}>
+                取消
+              </button>
+              <button type="submit" className="primary" disabled={busy}>
+                {busy && <LoaderCircle className="spin" size={16} />}
+                创建用户
+              </button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function ResetUserPasswordButton({
+  user,
+  onReset,
+}: {
+  user: AdminUser;
+  onReset: (updated: AdminUser) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reset = () => {
+    setNewPassword("");
+    setConfirmPassword("");
+    setError(null);
+  };
+
+  const changeOpen = (value: boolean) => {
+    if (busy) return;
+    setOpen(value);
+    if (!value) reset();
+  };
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (newPassword.length < 6) {
+      setError("新密码至少需要 6 个字符。");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("两次输入的新密码不一致。");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.resetAdminUserPassword(user.id, newPassword);
+      onReset(updated);
+      setOpen(false);
+      reset();
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog.Root open={open} onOpenChange={changeOpen}>
+      <Dialog.Trigger asChild>
+        <button type="button" className="secondary">
+          <KeyRound size={16} />
+          重置密码
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="overlay" />
+        <Dialog.Content className="dialog action-dialog">
+          <Dialog.Close className="dialog-close" disabled={busy} aria-label="关闭">
+            <X size={18} />
+          </Dialog.Close>
+          <div className="action-dialog-heading">
+            <span>
+              <KeyRound size={20} />
+            </span>
+            <div>
+              <Dialog.Title>重置密码</Dialog.Title>
+              <Dialog.Description>重置后该用户所有已登录会话将立即失效，需使用新密码重新登录。</Dialog.Description>
+            </div>
+          </div>
+          <div className="dialog-target-user">
+            <b>{user.username}</b>
+          </div>
+          <form className="dialog-form" onSubmit={submit}>
+            {error && <div className="form-error">{error}</div>}
+            <label className="field-label">
+              新密码
+              <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" placeholder="至少 6 个字符" required />
+            </label>
+            <label className="field-label">
+              确认新密码
+              <input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" placeholder="再次输入新密码" required />
+            </label>
+            <div className="dialog-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => changeOpen(false)}>
+                取消
+              </button>
+              <button type="submit" className="primary" disabled={busy}>
+                {busy && <LoaderCircle className="spin" size={16} />}
+                确认重置
+              </button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function AdminUserDetail({
   user: initial,
   onClose,
@@ -3350,6 +3569,7 @@ function AdminUserDetail({
 }) {
   const [user, setUser] = useState(initial);
   const [email, setEmail] = useState(initial.email || "");
+  const [role, setRole] = useState<"user" | "admin">(initial.role);
   const [sessionPage, setSessionPage] = useState(1);
   const [sessionsData, setSessionsData] = useState<Page<AdminSession> | null>(null);
   const [saving, setSaving] = useState(false);
@@ -3359,6 +3579,7 @@ function AdminUserDetail({
       const detail = await api.adminUser(initial.id);
       setUser(detail);
       setEmail(detail.email || "");
+      setRole(detail.role);
     } catch (error) {
       onMessage(errorText(error), "error");
     }
@@ -3380,11 +3601,18 @@ function AdminUserDetail({
     loadSessions();
   }, [loadSessions]);
 
-  async function saveEmail() {
+  const profileDirty = email !== (user.email || "") || role !== user.role;
+
+  async function saveProfile() {
     setSaving(true);
     try {
-      const updated = await api.updateAdminUser(user.id, email.trim() || null);
+      const payload: { email?: string | null; role?: "user" | "admin" } = {};
+      if (email !== (user.email || "")) payload.email = email.trim() || null;
+      if (role !== user.role) payload.role = role;
+      const updated = await api.updateAdminUser(user.id, payload);
       setUser(updated);
+      setEmail(updated.email || "");
+      setRole(updated.role);
       onChanged(updated);
       onMessage("用户资料已保存", "success");
     } catch (error) {
@@ -3449,10 +3677,33 @@ function AdminUserDetail({
             邮箱地址
             <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" />
           </label>
-          <button className="primary" disabled={saving || email === (user.email || "")} onClick={saveEmail}>
-            {saving && <LoaderCircle className="spin" size={16} />}
-            保存资料
-          </button>
+          <label className="field-label">
+            角色
+            <SelectMenu
+              aria-label="用户角色"
+              value={role}
+              onChange={(value) => setRole(value as "user" | "admin")}
+              options={[
+                { value: "user", label: "普通用户" },
+                { value: "admin", label: "管理员" },
+              ]}
+            />
+          </label>
+          <div className="dialog-actions">
+            <ResetUserPasswordButton
+              user={user}
+              onReset={(updated) => {
+                setUser(updated);
+                onChanged(updated);
+                loadSessions();
+                onMessage(`已重置用户 ${updated.username} 的密码`, "success");
+              }}
+            />
+            <button className="primary" disabled={saving || !profileDirty} onClick={saveProfile}>
+              {saving && <LoaderCircle className="spin" size={16} />}
+              保存资料
+            </button>
+          </div>
         </section>
         <section className="history admin-session-history">
           <div className="section-title">
@@ -3579,6 +3830,12 @@ function AdminUsers({ onMessage }: { onMessage: Notify }) {
           <h1>用户管理</h1>
           <p>管理系统账户状态、邮箱资料与登录会话。</p>
         </div>
+        <CreateAdminUserButton
+          onCreated={async (created) => {
+            await load();
+            onMessage(`已创建用户 ${created.username}`, "success");
+          }}
+        />
       </header>
       <section className="admin-summary">
         <div>

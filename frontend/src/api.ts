@@ -19,7 +19,9 @@ const errorMessages: Record<string, string> = {
   oauth_session_changed: "登录会话已变化，请重新登录后再操作。",
   account_banned: "账号已被禁用。",
   cannot_ban_self: "不能封禁当前登录的管理员账号。",
+  cannot_demote_self: "不能降级当前登录的管理员账号。",
   cannot_revoke_current_session: "不能撤销当前正在使用的登录会话。",
+  csrf_origin_mismatch: "检测到跨站请求来源，操作已被拒绝。",
   configuration_encryption_unavailable: "当前无法保存敏感配置，请联系管理员。",
   domain_already_managed: "该域名已在您的列表中。",
   domain_error: "域名操作未能完成，请稍后重试。",
@@ -34,9 +36,10 @@ const errorMessages: Record<string, string> = {
   invalid_domain: "域名格式不正确。",
   invalid_email_verification_token: "验证链接无效或已过期，请重新发送验证邮件。",
   invalid_token: "登录已失效，请重新登录。",
+  last_admin_required: "系统必须至少保留一名活跃管理员。",
   not_found: "未找到相关资源。",
   notification_rule_error: "通知规则操作未能完成，请检查配置后重试。",
-  password_already_set: "当前账号已设置密码，请使用修改密码功能。",
+  oauth_password_already_set: "当前账号已设置密码，请使用修改密码功能。",
   password_mismatch: "当前密码不正确。",
   password_reused: "新密码不能与当前密码相同。",
   precondition_required: "记录已更新，请刷新后重试。",
@@ -173,7 +176,9 @@ class ApiClient {
   notificationDeliveries(limit = 50) { return this.request<NotificationDelivery[]>(`/notification-rules/deliveries?limit=${limit}`).then((r) => r.data); }
   adminUsers(params: Record<string, string | number | undefined> = {}) { return this.request<AdminUserPage>(`/admin/users?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }
   adminUser(id: string) { return this.request<AdminUser>(`/admin/users/${id}`).then((r) => r.data); }
-  updateAdminUser(id: string, email: string | null) { return this.request<AdminUser>(`/admin/users/${id}`, { method: "PATCH", body: JSON.stringify({ email }) }).then((r) => r.data); }
+  createAdminUser(payload: { username: string; password: string; email?: string | null; role: "user" | "admin" }) { return this.request<AdminUser>("/admin/users", { method: "POST", body: JSON.stringify(payload) }).then((r) => r.data); }
+  updateAdminUser(id: string, payload: { email?: string | null; role?: "user" | "admin" }) { return this.request<AdminUser>(`/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(payload) }).then((r) => r.data); }
+  resetAdminUserPassword(id: string, new_password: string) { return this.request<AdminUser>(`/admin/users/${id}/reset-password`, { method: "POST", body: JSON.stringify({ new_password }) }).then((r) => r.data); }
   banUser(id: string, reason: string) { return this.request<AdminUser>(`/admin/users/${id}/ban`, { method: "POST", body: JSON.stringify({ reason }) }).then((r) => r.data); }
   unbanUser(id: string) { return this.request<AdminUser>(`/admin/users/${id}/unban`, { method: "POST" }).then((r) => r.data); }
   adminSessions(id: string, page = 1, page_size = 20) { return this.request<Page<AdminSession>>(`/admin/users/${id}/sessions?page=${page}&page_size=${page_size}`).then((r) => r.data); }
