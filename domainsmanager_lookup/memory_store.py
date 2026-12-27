@@ -154,7 +154,8 @@ class MemoryLookupStore(LookupStore):
             failures = state.failure_count + 1
             delay = endpoint_retry_delay(failures, retry_base, retry_max)
             blocked_until = retry_after if retry_after is not None else now + delay
-            blocked_until = max(now, blocked_until)
+            # 与数据库实现保持一致，对上游 Retry-After 施加 retry_max 封顶。
+            blocked_until = min(max(now, blocked_until), now + retry_max)
             self._endpoint_gates[key] = (
                 EndpointGateState(blocked_until, None, failures),
                 None,

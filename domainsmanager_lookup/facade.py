@@ -100,6 +100,9 @@ class DomainLookup:
             gate.retry_base = base
             gate.retry_max = maximum
 
+    async def close(self) -> None:
+        await self._service.close()
+
     @staticmethod
     def _identity(domain: NormalizedDomain) -> DomainIdentity:
         return DomainIdentity(

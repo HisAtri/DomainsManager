@@ -141,7 +141,7 @@ class RefreshTaskService:
             if domain is None:
                 raise DomainNotFoundError("domain was not found")
             existing = await uow.tasks.get_idempotent(
-                user_id, "domain_refresh", domain_id, idempotency_key
+                user_id, "domain_refresh", domain_id, idempotency_key, now=now
             )
             if existing is not None:
                 if existing.request_fingerprint != fingerprint:
@@ -240,15 +240,20 @@ class RefreshTaskService:
             raise ValueError("limit must be between 1 and 10000")
         async with self._unit_of_work() as uow:
             candidates = await uow.domains.list_expiration_backfill_candidates(limit)
+        # 每次执行使用独立批次幂等键，避免上次失败的回填任务被静态键长期复用而无法重新入队。
+        batch_key = f"rdap-expiration-backfill-{uuid4().hex}"
+        queued = 0
         for domain in candidates:
-            await self.enqueue(
+            task = await self.enqueue(
                 domain.user_id,
                 domain.id,
                 force_refresh=True,
-                idempotency_key="rdap-expiration-backfill-v1",
+                idempotency_key=batch_key,
                 origin="backfill",
             )
-        return len(candidates)
+            if task.status in {"queued", "running"}:
+                queued += 1
+        return queued
 
     async def list_checks(
         self,
@@ -285,8 +290,8 @@ class RefreshTaskService:
             task = await uow.tasks.claim(
                 worker_id, now, now + self._policy.lease_duration
             )
-            if task is not None:
-                await uow.commit()
+            # 即使没有认领到新任务，也提交 claim 过程中对过期耗尽任务的终态收口。
+            await uow.commit()
         if task is None:
             return False
         completed = self._clock()
@@ -379,11 +384,19 @@ class RefreshTaskService:
                     and completed - task.created_at
                     < self._policy.max_rate_limit_deferral
                 ):
+                    # 对上游 Retry-After 施加最大延期上限，防止异常响应头把任务无限推迟到未来。
+                    max_available = (
+                        task.created_at + self._policy.max_rate_limit_deferral
+                    )
+                    bounded_available = min(
+                        max(result.retry_after, completed + timedelta(seconds=1)),
+                        max_available,
+                    )
                     deferred = await uow.tasks.defer_rate_limited(
                         task.id,
                         task.lease_token,
                         completed,
-                        max(result.retry_after, completed + timedelta(seconds=1)),
+                        bounded_available,
                         result.error_message or "endpoint rate limited",
                     )
                     if deferred:
@@ -405,6 +418,7 @@ class RefreshTaskService:
                     else "unexpected_response",
                     result.error_message or "lookup failed",
                     retry_at=retry_at,
+                    next_check_at=completed + self._policy.successful_check_interval,
                 )
             if check is not None:
                 await uow.commit()

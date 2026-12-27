@@ -253,9 +253,8 @@ def test_rdap_endpoint_identity(url, expected):
 
 
 def test_huge_retry_after_does_not_overflow():
-    assert RdapClient._parse_retry_after(
-        "9" * 100, datetime.now(UTC)
-    ) == datetime.max.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
+    assert RdapClient._parse_retry_after("9" * 100, now) == now + timedelta(hours=1)
 
 
 def test_structured_rate_limit_is_not_lost_to_fallback_error_text():
@@ -275,7 +274,7 @@ async def test_whois_cancellation_and_timeout_close_socket_before_gate_release(
         reading.set()
         await asyncio.Event().wait()
 
-    writer = Mock(drain=AsyncMock())
+    writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
     monkeypatch.setattr(
         asyncio, "open_connection", AsyncMock(return_value=(Mock(read=read), writer))
     )
@@ -304,7 +303,7 @@ async def test_whois_cancellation_and_timeout_close_socket_before_gate_release(
 @pytest.mark.parametrize("maximum", [100, 3])
 async def test_whois_reads_chunks_and_enforces_size_limit(monkeypatch, maximum):
     reader = Mock(read=AsyncMock(side_effect=[b"first", b"second", b""]))
-    writer = Mock(drain=AsyncMock())
+    writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
     connection = AsyncMock(return_value=(reader, writer))
     monkeypatch.setattr(asyncio, "open_connection", connection)
     client = WhoisClient(max_response_bytes=maximum)

@@ -38,14 +38,23 @@ class SqlAlchemyTaskRepository:
         self._session = session
 
     async def get_idempotent(
-        self, user_id: UUID, operation: str, resource_id: UUID, key: str
+        self,
+        user_id: UUID,
+        operation: str,
+        resource_id: UUID,
+        key: str,
+        *,
+        now: datetime | None = None,
     ) -> IdempotencyRecord | None:
+        effective_now = now or datetime.now(UTC)
         result = await self._session.execute(
             select(IdempotencyRecord).where(
                 IdempotencyRecord.user_id == user_id,
                 IdempotencyRecord.operation == operation,
                 IdempotencyRecord.resource_id == resource_id,
                 IdempotencyRecord.key == key,
+                # 严格过滤已过期的幂等记录，防止过期键长期返回旧任务或触发误报 409 冲突。
+                IdempotencyRecord.expires_at > effective_now,
             )
         )
         return result.scalar_one_or_none()
@@ -59,7 +68,11 @@ class SqlAlchemyTaskRepository:
     ) -> RefreshTaskRecord:
         await self._lock_domain(task.domain_id)
         replay = await self.get_idempotent(
-            task.user_id, "domain_refresh", task.domain_id, key
+            task.user_id,
+            "domain_refresh",
+            task.domain_id,
+            key,
+            now=task.created_at,
         )
         if replay is not None:
             if replay.request_fingerprint != fingerprint:
@@ -150,14 +163,29 @@ class SqlAlchemyTaskRepository:
         fingerprint: str,
         expires_at: datetime,
     ) -> None:
-        existing = await self.get_idempotent(
-            task.user_id, "domain_refresh", task.domain_id, key
-        )
-        if existing is not None:
-            if existing.request_fingerprint != fingerprint:
-                raise IdempotencyConflictError(
-                    "idempotency key has a different request"
+        existing = (
+            await self._session.execute(
+                select(IdempotencyRecord).where(
+                    IdempotencyRecord.user_id == task.user_id,
+                    IdempotencyRecord.operation == "domain_refresh",
+                    IdempotencyRecord.resource_id == task.domain_id,
+                    IdempotencyRecord.key == key,
                 )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if as_utc(existing.expires_at) > as_utc(task.created_at):
+                if existing.request_fingerprint != fingerprint:
+                    raise IdempotencyConflictError(
+                        "idempotency key has a different request"
+                    )
+                return
+            # 已过期的同名幂等键直接就地覆写，避免受唯一索引阻塞。
+            existing.request_fingerprint = fingerprint
+            existing.task_id = task_id
+            existing.created_at = task.created_at
+            existing.expires_at = expires_at
+            await self._session.flush()
             return
         self._session.add(
             IdempotencyRecord(
@@ -257,6 +285,28 @@ class SqlAlchemyTaskRepository:
     async def claim(
         self, worker_id: str, now: datetime, lease_until: datetime
     ) -> RefreshTaskRecord | None:
+        # 租约过期且已耗尽 max_attempts 的任务直接收口为 failed，防止毒丸任务无限重领死循环。
+        await self._session.execute(
+            update(DomainRefreshTask)
+            .where(
+                DomainRefreshTask.status == "running",
+                DomainRefreshTask.lease_until.is_not(None),
+                DomainRefreshTask.lease_until <= now,
+                DomainRefreshTask.attempt_count >= DomainRefreshTask.max_attempts,
+            )
+            .values(
+                status="failed",
+                error_code="lease_expired_exhausted",
+                error_message="Task exceeded max attempts after worker lease expiry",
+                result_code="failed",
+                result_message="Task exceeded max attempts after worker lease expiry",
+                completed_at=now,
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=now,
+            )
+        )
         claimable = or_(
             and_(
                 DomainRefreshTask.status == "queued",
@@ -266,6 +316,7 @@ class SqlAlchemyTaskRepository:
                 DomainRefreshTask.status == "running",
                 DomainRefreshTask.lease_until.is_not(None),
                 DomainRefreshTask.lease_until <= now,
+                DomainRefreshTask.attempt_count < DomainRefreshTask.max_attempts,
             ),
         )
         statement = (
@@ -442,9 +493,9 @@ class SqlAlchemyTaskRepository:
         ).one_or_none()
         if latest is None:
             return False
-        if task.origin == "scheduled":
-            domain = await self._session.get(ManagedDomain, task.managed_domain_id)
-            if domain is not None and domain.next_check_at is not None:
+        domain = await self._session.get(ManagedDomain, task.managed_domain_id)
+        if domain is not None:
+            if task.origin == "scheduled" and domain.next_check_at is not None:
                 due_at = as_utc(domain.next_check_at)
                 if due_at <= at:
                     interval = next_check_at - at
@@ -453,6 +504,11 @@ class SqlAlchemyTaskRepository:
                     )
                     domain.updated_at = at
                     domain.version += 1
+            elif domain.monitor_enabled and domain.next_check_at is None:
+                # 新建或刚开启监控的域名若首次任务命中新鲜度短路，也需补齐 next_check_at 避免脱离定时调度。
+                domain.next_check_at = next_check_at
+                domain.updated_at = at
+                domain.version += 1
         task.status = "info"
         task.error_code = None
         task.error_message = None
@@ -483,6 +539,7 @@ class SqlAlchemyTaskRepository:
         error_message: str,
         *,
         retry_at: datetime | None = None,
+        next_check_at: datetime | None = None,
     ) -> DomainCheckRecord | None:
         task = await self._locked_task(task_id, lease_token)
         if task is None:
@@ -504,6 +561,15 @@ class SqlAlchemyTaskRepository:
         if domain is not None:
             domain.last_check_at = at
             domain.last_outcome = error_code
+            # 首次刷新终态失败时，若监控已开启且 next_check_at 仍为空，必须补齐下次检查时间，
+            # 否则该域名会被定时调度器永久忽略。
+            if (
+                retry_at is None
+                and domain.monitor_enabled
+                and domain.next_check_at is None
+                and next_check_at is not None
+            ):
+                domain.next_check_at = next_check_at
             domain.updated_at = at
             domain.version += 1
         task.status = "queued" if retry_at is not None else "failed"

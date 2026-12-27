@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from domainsmanager_lookup._internal.models.response import (
 from domainsmanager_lookup.endpoint_gate import EndpointRequestGate, rdap_endpoint_key
 
 DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_RETRY_AFTER_DELAY = timedelta(hours=1)
 
 
 class RdapClient:
@@ -144,36 +146,37 @@ class RdapClient:
         headers: dict[str, str],
         follow_redirects: bool,
     ) -> httpx.Response:
-        # 与 WHOIS 客户端一致限制单次响应体为 2 MiB，防止恶意或异常上游耗尽 Worker 内存。
-        async with client.stream(
-            "GET",
-            url,
-            headers=headers,
-            timeout=self._timeout,
-            follow_redirects=follow_redirects,
-        ) as response:
-            content_length = response.headers.get("content-length")
-            if content_length is not None:
-                try:
-                    declared = int(content_length)
-                except ValueError:
-                    declared = 0
-                if declared > self._max_response_bytes:
-                    raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
-            buffer = bytearray()
-            async for chunk in response.aiter_bytes():
-                buffer.extend(chunk)
-                if len(buffer) > self._max_response_bytes:
-                    raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
-            result = httpx.Response(
-                status_code=response.status_code,
-                headers=response.headers,
-                content=bytes(buffer),
-                request=response.request,
-            )
-            # httpx 将重定向目标保存在实例属性 next_request 上，重建 Response 时需显式保留。
-            result.next_request = response.next_request
-            return result
+        # 与 WHOIS 客户端一致限制单次响应体为 2 MiB，同时施加整次请求总耗时上限，防止慢速滴流长期占用 Worker。
+        async with asyncio.timeout(self._timeout):
+            async with client.stream(
+                "GET",
+                url,
+                headers=headers,
+                timeout=self._timeout,
+                follow_redirects=follow_redirects,
+            ) as response:
+                content_length = response.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        declared = int(content_length)
+                    except ValueError:
+                        declared = 0
+                    if declared > self._max_response_bytes:
+                        raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
+                buffer = bytearray()
+                async for chunk in response.aiter_bytes():
+                    buffer.extend(chunk)
+                    if len(buffer) > self._max_response_bytes:
+                        raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
+                result = httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    content=bytes(buffer),
+                    request=response.request,
+                )
+                # httpx 将重定向目标保存在实例属性 next_request 上，重建 Response 时需显式保留。
+                result.next_request = response.next_request
+                return result
 
     @staticmethod
     def _validate_related_url(url: str) -> None:
@@ -191,6 +194,7 @@ class RdapClient:
     def _parse_retry_after(value: str | None, now: datetime) -> datetime | None:
         if value is None:
             return None
+        max_retry_at = now + MAX_RETRY_AFTER_DELAY
         try:
             seconds = int(value.strip())
         except ValueError:
@@ -200,8 +204,8 @@ class RdapClient:
                 return None
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=UTC)
-            return parsed.astimezone(UTC)
+            return min(max(now, parsed.astimezone(UTC)), max_retry_at)
         try:
-            return now + timedelta(seconds=max(0, seconds))
+            return min(now + timedelta(seconds=max(0, seconds)), max_retry_at)
         except OverflowError:
-            return datetime.max.replace(tzinfo=UTC)
+            return max_retry_at

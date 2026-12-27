@@ -53,12 +53,12 @@ class IanaWhoisClient:
         query = self._query_bytes(domain)
         writer: StreamWriter | None = None
         try:
-            reader, writer = await asyncio.wait_for(
-                self._open_connection(self.HOST, self.PORT), timeout=self._timeout
-            )
-            writer.write(query)
-            await asyncio.wait_for(writer.drain(), timeout=self._timeout)
-            body = await self._read_to_eof(reader)
+            # 限制整次 IANA WHOIS 交互总耗时，避免对端逐字节慢速输出导致永不触发单块读超时。
+            async with asyncio.timeout(self._timeout):
+                reader, writer = await self._open_connection(self.HOST, self.PORT)
+                writer.write(query)
+                await writer.drain()
+                body = await self._read_to_eof(reader)
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as exc:
             raise EndpointDiscoveryError("IANA WHOIS query failed") from exc
         finally:

@@ -224,7 +224,8 @@ class SqlAlchemyLookupStore(LookupStore):
             failures = row.failure_count + 1
             delay = endpoint_retry_delay(failures, retry_base, retry_max)
             blocked_until = retry_after if retry_after is not None else now + delay
-            blocked_until = max(now, blocked_until)
+            # 对上游 Retry-After 施加 retry_max 封顶，防止恶意或异常响应头永久封锁整个注册局端点。
+            blocked_until = min(max(now, blocked_until), now + retry_max)
             row.blocked_until = blocked_until
             row.failure_count = failures
             row.lease_token = None

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_application.notifications import (
@@ -13,6 +13,7 @@ from domainsmanager_application.notifications import (
 )
 from domainsmanager_persistence.models import (
     AppUser,
+    ManagedDomain,
     NotificationOutbox,
     NotificationRule,
 )
@@ -101,6 +102,21 @@ class SqlAlchemyNotificationRuleRepository:
             record.is_enabled,
         )
         row.updated_at, row.deleted_at = record.updated_at, record.deleted_at
+        # 规则被禁用或软删除时，同步将关联的待发送通知置为 skipped，防止遗留僵尸 pending 记录。
+        if not record.is_enabled or record.deleted_at is not None:
+            await self._session.execute(
+                update(NotificationOutbox)
+                .where(
+                    NotificationOutbox.notification_rule_id == record.id,
+                    NotificationOutbox.status == "pending",
+                )
+                .values(
+                    status="skipped",
+                    outcome="suppressed",
+                    last_error="Notification rule was disabled or deleted",
+                    updated_at=record.updated_at,
+                )
+            )
         await self._session.flush()
 
     async def list_deliveries(
@@ -140,18 +156,49 @@ class SqlAlchemyNotificationRuleRepository:
         ]
 
     async def claim_outbox(
-        self, worker_id: str, now: datetime, lease_until: datetime
+        self,
+        worker_id: str,
+        now: datetime,
+        lease_until: datetime,
+        *,
+        max_attempts: int | None = None,
     ) -> OutboxMessage | None:
+        if max_attempts is not None:
+            # 租约过期且已耗尽最大重试次数的通知直接转入 dead_letter，避免毒丸消息无限重领。
+            await self._session.execute(
+                update(NotificationOutbox)
+                .where(
+                    NotificationOutbox.status == "running",
+                    NotificationOutbox.lease_until.is_not(None),
+                    NotificationOutbox.lease_until <= now,
+                    NotificationOutbox.attempt_count >= max_attempts,
+                )
+                .values(
+                    status="dead_letter",
+                    outcome="lease_expired_exhausted",
+                    last_error="Notification exceeded max attempts after worker lease expiry",
+                    lease_token=None,
+                    lease_owner=None,
+                    lease_until=None,
+                    updated_at=now,
+                )
+            )
+        running_expired = and_(
+            NotificationOutbox.status == "running",
+            NotificationOutbox.lease_until.is_not(None),
+            NotificationOutbox.lease_until <= now,
+            *(
+                (NotificationOutbox.attempt_count < max_attempts,)
+                if max_attempts is not None
+                else ()
+            ),
+        )
         claimable = or_(
             and_(
                 NotificationOutbox.status == "pending",
                 NotificationOutbox.available_at <= now,
             ),
-            and_(
-                NotificationOutbox.status == "running",
-                NotificationOutbox.lease_until.is_not(None),
-                NotificationOutbox.lease_until <= now,
-            ),
+            running_expired,
         )
         row = (
             await self._session.execute(
@@ -161,10 +208,15 @@ class SqlAlchemyNotificationRuleRepository:
                     NotificationRule,
                     NotificationRule.id == NotificationOutbox.notification_rule_id,
                 )
+                .join(
+                    ManagedDomain,
+                    ManagedDomain.id == NotificationOutbox.managed_domain_id,
+                )
                 .join(AppUser, AppUser.id == NotificationRule.user_id)
                 .where(
                     NotificationRule.is_enabled.is_(True),
                     NotificationRule.deleted_at.is_(None),
+                    ManagedDomain.deleted_at.is_(None),
                     or_(
                         NotificationRule.channel != "email",
                         and_(
@@ -237,24 +289,27 @@ class SqlAlchemyNotificationRuleRepository:
         outcome: str,
         response_status_code: int | None,
     ) -> bool:
-        row = await self._locked_outbox(message_id, token)
-        if row is None:
-            return False
-        row.status, row.sent_at, row.outcome, row.response_status_code = (
-            "sent",
-            at,
-            outcome,
-            response_status_code,
+        # 使用带 lease_token 的条件 UPDATE 围栏，避免 SQLite 忽略 FOR UPDATE 时旧 Worker 覆盖新租约。
+        result = await self._session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.id == message_id,
+                NotificationOutbox.status == "running",
+                NotificationOutbox.lease_token == token,
+            )
+            .values(
+                status="sent",
+                sent_at=at,
+                outcome=outcome,
+                response_status_code=response_status_code,
+                last_error=None,
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=at,
+            )
         )
-        (
-            row.last_error,
-            row.lease_token,
-            row.lease_owner,
-            row.lease_until,
-            row.updated_at,
-        ) = None, None, None, None, at
-        await self._session.flush()
-        return True
+        return result.rowcount == 1
 
     async def fail_outbox(
         self,
@@ -269,60 +324,56 @@ class SqlAlchemyNotificationRuleRepository:
         response_status_code: int | None,
         retryable: bool,
     ) -> bool:
-        row = await self._locked_outbox(message_id, token)
-        if row is None:
-            return False
-        row.status = (
-            "dead_letter"
-            if not retryable or row.attempt_count >= max_attempts
-            else "pending"
+        is_terminal = (
+            NotificationOutbox.attempt_count >= max_attempts
+            if retryable
+            else NotificationOutbox.id.is_not(None)
         )
-        row.available_at = at if row.status == "dead_letter" else at + retry_delay
-        row.last_error, row.outcome, row.response_status_code = (
-            error[:512],
-            outcome,
-            response_status_code,
+        next_status = case((is_terminal, "dead_letter"), else_="pending")
+        next_available_at = case((is_terminal, at), else_=at + retry_delay)
+        result = await self._session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.id == message_id,
+                NotificationOutbox.status == "running",
+                NotificationOutbox.lease_token == token,
+            )
+            .values(
+                status=next_status,
+                available_at=next_available_at,
+                last_error=error[:512],
+                outcome=outcome,
+                response_status_code=response_status_code,
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=at,
+            )
         )
-        row.lease_token, row.lease_owner, row.lease_until, row.updated_at = (
-            None,
-            None,
-            None,
-            at,
-        )
-        await self._session.flush()
-        return True
+        return result.rowcount == 1
 
     async def suppress_outbox(
         self, message_id: UUID, token: UUID, at: datetime, reason: str
     ) -> bool:
-        row = await self._locked_outbox(message_id, token)
-        if row is None:
-            return False
-        row.status = "skipped"
-        row.last_error = reason[:512]
-        row.outcome = "suppressed"
-        row.response_status_code = None
-        row.lease_token = None
-        row.lease_owner = None
-        row.lease_until = None
-        row.updated_at = at
-        await self._session.flush()
-        return True
-
-    async def _locked_outbox(
-        self, message_id: UUID, token: UUID
-    ) -> NotificationOutbox | None:
-        return (
-            await self._session.execute(
-                select(NotificationOutbox)
-                .where(
-                    NotificationOutbox.id == message_id,
-                    NotificationOutbox.status == "running",
-                    NotificationOutbox.lease_token == token,
-                )
-                .with_for_update()
+        result = await self._session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.id == message_id,
+                NotificationOutbox.status == "running",
+                NotificationOutbox.lease_token == token,
             )
-        ).scalar_one_or_none()
+            .values(
+                status="skipped",
+                last_error=reason[:512],
+                outcome="suppressed",
+                response_status_code=None,
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=at,
+            )
+        )
+        return result.rowcount == 1
 
     @staticmethod
     def _record(row: NotificationRule) -> NotificationRuleRecord:

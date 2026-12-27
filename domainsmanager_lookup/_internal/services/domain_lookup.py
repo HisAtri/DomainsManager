@@ -66,13 +66,22 @@ class DomainLookupService:
         self._responses = response_cache or MemoryDomainResponseCache()
         self._endpoints = endpoint_cache or MemoryRegistryEndpointCache()
         self._normalizer = normalizer or DomainNormalizer()
-        self._endpoint_provider = endpoint_provider or IanaClient()
+        # 当使用默认 HTTP 客户端时，在服务级共享单一 httpx.AsyncClient 连接池以复用 TCP/TLS 连接，
+        # 并在服务关闭时统一释放连接池资源。
+        self._owned_http_client: httpx.AsyncClient | None = None
+        if endpoint_provider is None or clients is None:
+            self._owned_http_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=50, max_keepalive_connections=20)
+            )
+        self._endpoint_provider = endpoint_provider or IanaClient(
+            http_client=self._owned_http_client
+        )
         profile_registry = build_default_whois_registry()
         self._clients = (
             clients
             if clients is not None
             else {
-                "rdap": RdapClient(),
+                "rdap": RdapClient(http_client=self._owned_http_client),
                 "whois": WhoisClient(profile_registry=profile_registry),
             }
         )
@@ -222,11 +231,19 @@ class DomainLookupService:
                 ValueError,
                 TypeError,
             ) as exc:
-                reason = (
-                    "temporary timeout"
-                    if isinstance(exc, (TimeoutError, httpx.TimeoutException))
-                    else str(exc)
-                )
+                if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                    reason = "temporary timeout"
+                elif isinstance(exc, (httpx.TransportError, OSError)):
+                    # TCP 连接失败、对端重置或协议中断属于临时网络故障，应允许任务重试。
+                    reason = f"temporary network error: {exc}"
+                elif (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and 500 <= exc.response.status_code < 600
+                ):
+                    # 上游注册局 5xx 属于临时服务端故障，应允许任务按退避策略重试。
+                    reason = f"temporary upstream HTTP {exc.response.status_code}"
+                else:
+                    reason = str(exc)
                 errors.append(f"{protocol} 查询失败：{reason}")
 
         detail = "; ".join(errors) or "没有配置查询协议"
@@ -234,6 +251,11 @@ class DomainLookupService:
             f"查询 {domain.registrable_domain} 失败：{detail}",
             retry_after=min(retry_times) if retry_times else None,
         )
+
+    async def close(self) -> None:
+        if self._owned_http_client is not None:
+            await self._owned_http_client.aclose()
+            self._owned_http_client = None
 
     async def lookup_many(
         self,

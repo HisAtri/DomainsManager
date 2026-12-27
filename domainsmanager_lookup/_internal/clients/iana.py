@@ -102,24 +102,31 @@ class IanaClient:
     async def _stream_bounded(
         self, client: httpx.AsyncClient, url: str
     ) -> httpx.Response:
-        # 对 IANA bootstrap 响应施加 2 MiB 读取上限，避免异常上游响应造成内存溢出。
-        async with client.stream("GET", url, timeout=self._timeout) as response:
-            content_length = response.headers.get("content-length")
-            if content_length is not None:
-                try:
-                    declared = int(content_length)
-                except ValueError:
-                    declared = 0
-                if declared > self._max_response_bytes:
-                    raise EndpointDiscoveryError("IANA RDAP bootstrap 响应体超过上限")
-            buffer = bytearray()
-            async for chunk in response.aiter_bytes():
-                buffer.extend(chunk)
-                if len(buffer) > self._max_response_bytes:
-                    raise EndpointDiscoveryError("IANA RDAP bootstrap 响应体超过上限")
-            return httpx.Response(
-                status_code=response.status_code,
-                headers=response.headers,
-                content=bytes(buffer),
-                request=response.request,
-            )
+        # 对 IANA bootstrap 响应施加 2 MiB 读取上限与总超时，避免异常上游响应造成内存溢出或慢速挂起。
+        async with asyncio.timeout(self._timeout):
+            async with client.stream(
+                "GET", url, timeout=self._timeout, follow_redirects=True
+            ) as response:
+                content_length = response.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        declared = int(content_length)
+                    except ValueError:
+                        declared = 0
+                    if declared > self._max_response_bytes:
+                        raise EndpointDiscoveryError(
+                            "IANA RDAP bootstrap 响应体超过上限"
+                        )
+                buffer = bytearray()
+                async for chunk in response.aiter_bytes():
+                    buffer.extend(chunk)
+                    if len(buffer) > self._max_response_bytes:
+                        raise EndpointDiscoveryError(
+                            "IANA RDAP bootstrap 响应体超过上限"
+                        )
+                return httpx.Response(
+                    status_code=response.status_code,
+                    headers=response.headers,
+                    content=bytes(buffer),
+                    request=response.request,
+                )

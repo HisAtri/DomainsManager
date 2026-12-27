@@ -145,10 +145,13 @@ class NotificationOutboxService:
         now = self._clock()
         async with self._unit_of_work() as uow:
             message = await uow.notifications.claim_outbox(
-                worker_id, now, now + self._lease_duration
+                worker_id,
+                now,
+                now + self._lease_duration,
+                max_attempts=self._max_attempts,
             )
-            if message is not None:
-                await uow.commit()
+            # 始终提交以落盘 claim_outbox 对过期耗尽通知的 dead_letter 收口。
+            await uow.commit()
         if message is None:
             return False
         stop_heartbeat = asyncio.Event()

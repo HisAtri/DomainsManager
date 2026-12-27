@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
 
 from domainsmanager_lookup._internal.errors import ProtocolUnavailableError
@@ -52,11 +53,12 @@ class WhoisClient:
     async def _query(self, query: bytes, server: str) -> bytes:
         chunks: list[bytes] = []
         received = 0
+        writer: asyncio.StreamWriter | None = None
         # Bound the entire exchange, and close the connection before releasing
         # the endpoint gate on cancellation (a to_thread socket outlives it).
-        async with asyncio.timeout(self._timeout):
-            reader, writer = await asyncio.open_connection(server, 43)
-            try:
+        try:
+            async with asyncio.timeout(self._timeout):
+                reader, writer = await asyncio.open_connection(server, 43)
                 writer.write(query)
                 await writer.drain()
                 while True:
@@ -67,6 +69,9 @@ class WhoisClient:
                     if received > self._max_response_bytes:
                         raise ValueError("WHOIS 响应超过允许的最大大小")
                     chunks.append(chunk)
-            finally:
+        finally:
+            if writer is not None:
                 writer.close()
+                with contextlib.suppress(OSError, RuntimeError):
+                    await writer.wait_closed()
         return b"".join(chunks)

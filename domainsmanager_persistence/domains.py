@@ -16,7 +16,11 @@ from domainsmanager_application.domains import (
     ManagedDomainRecord,
     ScheduledDomain,
 )
-from domainsmanager_persistence.models import DomainRefreshTask, ManagedDomain
+from domainsmanager_persistence.models import (
+    DomainRefreshTask,
+    ManagedDomain,
+    NotificationOutbox,
+)
 
 
 def as_utc(value: datetime | None) -> datetime | None:
@@ -255,7 +259,7 @@ class SqlAlchemyDomainRepository:
         )
         if result.rowcount != 1:
             return False
-        # 软删除域名时同步结束尚未开始的排队刷新任务，释放活跃任务槽位并防止僵尸任务滞留。
+        # 软删除域名时同步结束尚未开始的排队刷新任务并跳过待投递通知，释放活跃任务槽位并避免删除后继续告警。
         await self._session.execute(
             update(DomainRefreshTask)
             .where(
@@ -267,6 +271,19 @@ class SqlAlchemyDomainRepository:
                 result_code="domain_deleted",
                 result_message="Domain was deleted before refresh started",
                 completed_at=at,
+                updated_at=at,
+            )
+        )
+        await self._session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.managed_domain_id == domain_id,
+                NotificationOutbox.status == "pending",
+            )
+            .values(
+                status="skipped",
+                outcome="suppressed",
+                last_error="Domain was deleted before notification delivery",
                 updated_at=at,
             )
         )
