@@ -276,9 +276,13 @@ class SqlAlchemyTaskRepository:
     async def set_global_setting(self, key: str, value: str, at: datetime) -> None:
         row = await self._session.get(GlobalSetting, key)
         if row is None:
-            self._session.add(GlobalSetting(key=key, value=value, updated_at=at))
+            self._session.add(
+                GlobalSetting(key=key, value=value, version=1, updated_at=at)
+            )
         else:
             row.value = value
+            # 同步递增 version，确保多进程通过版本摘要指纹能可靠感知配置变更。
+            row.version += 1
             row.updated_at = at
         await self._session.flush()
 

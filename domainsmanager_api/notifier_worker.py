@@ -35,7 +35,7 @@ async def run(
     effective = settings or get_settings()
     resources = await resource_factory(effective)
     policies = (
-        await resources.reload_global_policies()
+        await resources.ensure_fresh_policies()
         if isinstance(resources, Resources)
         else RuntimePolicies()
     )
@@ -47,7 +47,7 @@ async def run(
         while not stopped.is_set():
             try:
                 if isinstance(resources, Resources):
-                    policies = await resources.reload_global_policies()
+                    policies = await resources.ensure_fresh_policies()
                 delivered = await run_component_cycle(
                     "notifier", worker_id, resources.notifier.run_once(worker_id)
                 )

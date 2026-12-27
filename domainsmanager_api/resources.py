@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import secrets
 from dataclasses import dataclass, field
@@ -65,6 +66,9 @@ class Resources:
     _policies_fingerprint: tuple[int, int, str | None] | None = field(
         default=None, repr=False
     )
+    _policies_lock: asyncio.Lock = field(
+        default_factory=asyncio.Lock, init=False, repr=False
+    )
 
     async def _read_policies_fingerprint(self) -> tuple[int, int, str | None]:
         async with self.sessions() as session:
@@ -83,21 +87,35 @@ class Resources:
             str(latest_updated) if latest_updated is not None else None,
         )
 
-    async def ensure_fresh_policies(self, *, max_age_seconds: float = 5.0) -> None:
-        """按短周期节流比对数据库版本摘要，确保多 API 进程也能同步全局策略变更。"""
+    async def ensure_fresh_policies(
+        self, *, max_age_seconds: float = 5.0
+    ) -> RuntimePolicies:
+        """按短周期节流比对数据库版本摘要，兼顾单进程共享零重载与多进程 5 秒内同步。"""
         now = monotonic()
         if (
             self._policies_fingerprint is not None
             and now - self._policies_checked_at < max_age_seconds
         ):
-            return
-        fingerprint = await self._read_policies_fingerprint()
-        self._policies_checked_at = monotonic()
-        if fingerprint != self._policies_fingerprint:
-            await self.reload_global_policies()
+            return self.policies
+        async with self._policies_lock:
+            # 拿锁后二次检查，防止一体机模式下多个后台协程在同一毫秒到期时重复查库。
+            if (
+                self._policies_fingerprint is not None
+                and monotonic() - self._policies_checked_at < max_age_seconds
+            ):
+                return self.policies
+            fingerprint = await self._read_policies_fingerprint()
+            self._policies_checked_at = monotonic()
+            if fingerprint != self._policies_fingerprint:
+                return await self._reload_global_policies_locked()
+            return self.policies
 
     async def reload_global_policies(self) -> RuntimePolicies:
         """Refresh runtime policies from persisted settings without restarting the process."""
+        async with self._policies_lock:
+            return await self._reload_global_policies_locked()
+
+    async def _reload_global_policies_locked(self) -> RuntimePolicies:
         policy_fields = RuntimePolicies.model_fields
         keys = [
             key

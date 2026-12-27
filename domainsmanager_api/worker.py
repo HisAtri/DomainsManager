@@ -40,7 +40,7 @@ async def run(
     effective_settings = settings or get_settings()
     resources = await resource_factory(effective_settings)
     policies = (
-        await resources.reload_global_policies()
+        await resources.ensure_fresh_policies()
         if isinstance(resources, Resources)
         else RuntimePolicies()
     )
@@ -63,7 +63,7 @@ async def run(
         while not effective_stop.is_set():
             try:
                 if isinstance(resources, Resources):
-                    policies = await resources.reload_global_policies()
+                    policies = await resources.ensure_fresh_policies()
                 ran = await run_component_cycle(
                     "worker", worker_id, resources.tasks.run_once(worker_id)
                 )
