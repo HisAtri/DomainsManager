@@ -135,7 +135,8 @@ class AuthService:
             password_hash=password_hash,
             email=email,
             pending_email=None,
-            email_verified_at=now if email is not None else None,
+            # 关闭邮箱验证时不伪造 email_verified_at，仅在用户真实完成验证后才写入。
+            email_verified_at=None,
             role="user",
             preferences={},
             is_active=True,
@@ -376,10 +377,15 @@ class AuthService:
             if user is None:
                 raise InvalidTokenError("user is unavailable")
             self._ensure_user_active(user)
+            next_email_verified_at = (
+                user.email_verified_at
+                if email is not None and email == user.email
+                else None
+            )
             await uow.users.update_profile(
                 user.id,
                 email=email,
-                email_verified_at=now if email is not None else None,
+                email_verified_at=next_email_verified_at,
                 updated_at=now,
             )
             await uow.audits.add(

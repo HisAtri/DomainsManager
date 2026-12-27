@@ -602,3 +602,176 @@ async def test_outbox_accepts_smtp_failure_outcomes_and_lease_expiry_exhaustion(
             assert by_key[f"smtp:{outcome}"] == ("dead_letter", outcome)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_email_outbox_respects_email_verification_setting(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_application.tasks import RefreshTaskRecord
+    from domainsmanager_persistence.models import GlobalSetting
+
+    database = sqlite_database(tmp_path / "email-verify-outbox.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    user_id, domain_id, rule_id = uuid4(), uuid4(), uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="unverified-mail",
+                    username_normalized="unverified-mail",
+                    password_hash="hash",
+                    email="unverified@example.test",
+                    email_verified_at=None,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="mail-toggle.com",
+                    name_unicode="mail-toggle.com",
+                    registrable_domain="mail-toggle.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=rule_id,
+                    user_id=user_id,
+                    managed_domain_id=domain_id,
+                    event_type="domain.expiration_warning",
+                    days_before=14,
+                    channel="email",
+                    channel_config={},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                GlobalSetting.__table__.insert().values(
+                    key="email_verification_enabled",
+                    value="true",
+                    version=1,
+                    updated_at=now,
+                )
+            )
+
+        snapshot = {
+            "registrar_expires_at": (now + timedelta(days=5)).isoformat(),
+            "expiration_status": "active",
+            "statuses": ["ok"],
+            "nameservers": [],
+            "source": "rdap",
+        }
+        # 开启邮箱验证时，未验证邮箱不应产生僵尸 pending 记录。
+        async with factory() as uow:
+            task_1 = uuid4()
+            await uow.tasks.add(
+                RefreshTaskRecord(
+                    task_1,
+                    user_id,
+                    domain_id,
+                    "mail-toggle.com",
+                    "queued",
+                    False,
+                    0,
+                    now,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now,
+                ),
+                "k-ev-on",
+                "0" * 64,
+                now + timedelta(days=1),
+            )
+            await uow.commit()
+        async with factory() as uow:
+            claimed = await uow.tasks.claim("w1", now, now + timedelta(minutes=5))
+            assert claimed is not None
+            await uow.tasks.complete_success(
+                claimed.id,
+                claimed.lease_token,
+                now,
+                20,
+                snapshot,
+                next_check_at=now + timedelta(hours=6),
+            )
+            await uow.commit()
+        async with engine.connect() as connection:
+            assert (await connection.execute(select(NotificationOutbox.id))).all() == []
+
+        # 关闭邮箱验证时，即使 email_verified_at 为空也应正常入队并被认领投递。
+        async with engine.begin() as connection:
+            await connection.execute(
+                GlobalSetting.__table__.update()
+                .where(GlobalSetting.key == "email_verification_enabled")
+                .values(value="false")
+            )
+        async with factory() as uow:
+            task_2 = uuid4()
+            await uow.tasks.add(
+                RefreshTaskRecord(
+                    task_2,
+                    user_id,
+                    domain_id,
+                    "mail-toggle.com",
+                    "queued",
+                    False,
+                    0,
+                    now,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now,
+                ),
+                "k-ev-off",
+                "0" * 64,
+                now + timedelta(days=1),
+            )
+            await uow.commit()
+        async with factory() as uow:
+            claimed = await uow.tasks.claim("w1", now, now + timedelta(minutes=5))
+            assert claimed is not None
+            await uow.tasks.complete_success(
+                claimed.id,
+                claimed.lease_token,
+                now,
+                20,
+                snapshot,
+                next_check_at=now + timedelta(hours=6),
+            )
+            await uow.commit()
+        async with factory() as uow:
+            message = await uow.notifications.claim_outbox(
+                "notifier-1", now, now + timedelta(minutes=5)
+            )
+            assert message is not None
+            assert message.recipient_email == "unverified@example.test"
+    finally:
+        await engine.dispose()

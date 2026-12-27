@@ -13,6 +13,7 @@ from domainsmanager_application.notifications import (
 )
 from domainsmanager_persistence.models import (
     AppUser,
+    GlobalSetting,
     ManagedDomain,
     NotificationOutbox,
     NotificationRule,
@@ -200,6 +201,23 @@ class SqlAlchemyNotificationRuleRepository:
             ),
             running_expired,
         )
+        verification_value = await self._session.scalar(
+            select(GlobalSetting.value).where(
+                GlobalSetting.key == "email_verification_enabled"
+            )
+        )
+        email_verification_enabled = (
+            verification_value is not None
+            and verification_value.strip().lower() == "true"
+        )
+        email_eligible = (
+            and_(
+                AppUser.email.is_not(None),
+                AppUser.email_verified_at.is_not(None),
+            )
+            if email_verification_enabled
+            else AppUser.email.is_not(None)
+        )
         row = (
             await self._session.execute(
                 select(NotificationOutbox, NotificationRule, AppUser.email)
@@ -219,10 +237,7 @@ class SqlAlchemyNotificationRuleRepository:
                     ManagedDomain.deleted_at.is_(None),
                     or_(
                         NotificationRule.channel != "email",
-                        and_(
-                            AppUser.email.is_not(None),
-                            AppUser.email_verified_at.is_not(None),
-                        ),
+                        email_eligible,
                     ),
                     claimable,
                 )

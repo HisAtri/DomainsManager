@@ -17,6 +17,7 @@ from domainsmanager_application.tasks import (
     TaskPage,
 )
 from domainsmanager_persistence.models import (
+    AppUser,
     DomainCheck,
     DomainRefreshTask,
     GlobalSetting,
@@ -684,8 +685,14 @@ class SqlAlchemyTaskRepository:
             if domain.name_unicode != domain.name_ascii:
                 domain_fields["domain_ascii"] = domain.name_ascii
         smtp_enabled = await self._smtp_enabled()
+        verification_enabled = await self._email_verification_enabled()
+        email_eligible = (
+            await self._user_email_eligible(task.user_id, verification_enabled)
+            if smtp_enabled and any(rule.channel == "email" for rule in rules)
+            else False
+        )
         for rule in rules:
-            if rule.channel == "email" and not smtp_enabled:
+            if rule.channel == "email" and (not smtp_enabled or not email_eligible):
                 continue
             await self._add_outbox(
                 rule,
@@ -742,8 +749,14 @@ class SqlAlchemyTaskRepository:
             if domain.name_unicode != domain.name_ascii:
                 domain_fields["domain_ascii"] = domain.name_ascii
         smtp_enabled = await self._smtp_enabled()
+        verification_enabled = await self._email_verification_enabled()
+        email_eligible = (
+            await self._user_email_eligible(task.user_id, verification_enabled)
+            if smtp_enabled and any(rule.channel == "email" for rule in rules)
+            else False
+        )
         for rule in rules:
-            if rule.channel == "email" and not smtp_enabled:
+            if rule.channel == "email" and (not smtp_enabled or not email_eligible):
                 continue
             if rule.days_before is not None and expires_at <= at + timedelta(
                 days=rule.days_before
@@ -805,9 +818,32 @@ class SqlAlchemyTaskRepository:
         for domain in domains:
             domains_by_user.setdefault(domain.user_id, []).append(domain)
 
+        eligible_email_users: set[UUID] = set()
+        if smtp_enabled:
+            email_user_ids = list(
+                {rule.user_id for rule in rules if rule.channel == "email"}
+            )
+            if email_user_ids:
+                verification_enabled = await self._email_verification_enabled()
+                for start in range(0, len(email_user_ids), 500):
+                    batch_ids = email_user_ids[start : start + 500]
+                    user_query = select(AppUser.id).where(
+                        AppUser.id.in_(batch_ids),
+                        AppUser.email.is_not(None),
+                    )
+                    if verification_enabled:
+                        user_query = user_query.where(
+                            AppUser.email_verified_at.is_not(None)
+                        )
+                    eligible_email_users.update(
+                        (await self._session.execute(user_query)).scalars().all()
+                    )
+
         candidates: list[tuple[NotificationRule, ManagedDomain, datetime, str]] = []
         for rule in rules:
             if rule.days_before is None:
+                continue
+            if rule.channel == "email" and rule.user_id not in eligible_email_users:
                 continue
             deadline = now + timedelta(days=rule.days_before)
             for domain in domains_by_user.get(rule.user_id, ()):
@@ -897,6 +933,25 @@ class SqlAlchemyTaskRepository:
             select(GlobalSetting.value).where(GlobalSetting.key == "smtp_enabled")
         )
         return value is None or value == "true"
+
+    async def _email_verification_enabled(self) -> bool:
+        value = await self._session.scalar(
+            select(GlobalSetting.value).where(
+                GlobalSetting.key == "email_verification_enabled"
+            )
+        )
+        return value is not None and value.strip().lower() == "true"
+
+    async def _user_email_eligible(
+        self, user_id: UUID, verification_enabled: bool
+    ) -> bool:
+        query = select(AppUser.id).where(
+            AppUser.id == user_id,
+            AppUser.email.is_not(None),
+        )
+        if verification_enabled:
+            query = query.where(AppUser.email_verified_at.is_not(None))
+        return await self._session.scalar(query) is not None
 
     async def _add_outbox(
         self,
