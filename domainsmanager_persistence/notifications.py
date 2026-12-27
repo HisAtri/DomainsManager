@@ -47,16 +47,17 @@ class SqlAlchemyNotificationRuleRepository:
         )
         return [self._record(row) for row in rows]
 
-    async def get(self, user_id: UUID, rule_id: UUID) -> NotificationRuleRecord | None:
-        row = (
-            await self._session.execute(
-                select(NotificationRule).where(
-                    NotificationRule.id == rule_id,
-                    NotificationRule.user_id == user_id,
-                    NotificationRule.deleted_at.is_(None),
-                )
-            )
-        ).scalar_one_or_none()
+    async def get(
+        self, user_id: UUID, rule_id: UUID, *, for_update: bool = False
+    ) -> NotificationRuleRecord | None:
+        statement = select(NotificationRule).where(
+            NotificationRule.id == rule_id,
+            NotificationRule.user_id == user_id,
+            NotificationRule.deleted_at.is_(None),
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        row = (await self._session.execute(statement)).scalar_one_or_none()
         return self._record(row) if row is not None else None
 
     async def add(self, record: NotificationRuleRecord) -> None:

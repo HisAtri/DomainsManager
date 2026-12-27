@@ -215,42 +215,22 @@ async def update_rule(
     current: CurrentUserDependency,
     notifications: NotificationServiceDependency,
 ) -> NotificationRuleResponse:
+    values = body.model_dump(exclude_unset=True)
+    for required_field in ("event_type", "channel", "enabled"):
+        if required_field in values and values[required_field] is None:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "validation_error",
+                    "message": f"{required_field} cannot be null",
+                },
+            )
     try:
-        existing = await notifications.get(current.user.id, rule_id)
-        values = body.model_dump(exclude_unset=True)
-        for required_field in ("event_type", "channel", "enabled"):
-            if required_field in values and values[required_field] is None:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "code": "validation_error",
-                        "message": f"{required_field} cannot be null",
-                    },
-                )
-        event_type = values.get("event_type", existing.event_type)
-        channel = values.get("channel", existing.channel)
-        days_before = values.get("days_before", existing.days_before)
-        webhook_url = values.get(
-            "webhook_url", existing.channel_config.get("webhook_url")
-        )
-        webhook_name = values.get("webhook_name", existing.webhook_name)
-        validate_rule(
-            event_type,
-            days_before,
-            channel,
-            str(webhook_url) if webhook_url else None,
-            webhook_name,
-        )
-        rule = await notifications.update(
+        rule = await notifications.patch(
             current.user.id,
             rule_id,
-            domain_id=values.get("domain_id", existing.domain_id),
-            event_type=event_type,
-            days_before=days_before,
-            channel=channel,
-            webhook_name=webhook_name.strip() if webhook_name else None,
-            channel_config={"webhook_url": str(webhook_url)} if webhook_url else {},
-            is_enabled=values.get("enabled", existing.is_enabled),
+            values,
+            validator=validate_rule,
         )
     except NotificationRuleNotFoundError as error:
         raise HTTPException(

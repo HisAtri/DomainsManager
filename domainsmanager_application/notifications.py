@@ -70,7 +70,7 @@ class NotificationRuleRepository(Protocol):
         self, user_id: UUID, domain_id: UUID | None
     ) -> list[NotificationRuleRecord]: ...
     async def get(
-        self, user_id: UUID, rule_id: UUID
+        self, user_id: UUID, rule_id: UUID, *, for_update: bool = False
     ) -> NotificationRuleRecord | None: ...
     async def add(self, record: NotificationRuleRecord) -> None: ...
     async def update(self, record: NotificationRuleRecord) -> None: ...
@@ -365,6 +365,58 @@ class NotificationRuleService:
                 channel,
                 webhook_name,
                 channel_config,
+                is_enabled,
+                existing.created_at,
+                now,
+            )
+            await uow.notifications.update(updated)
+            await uow.commit()
+        return updated
+
+    async def patch(
+        self,
+        user_id: UUID,
+        rule_id: UUID,
+        values: dict,
+        *,
+        validator: Callable[[str, int | None, str, str | None, str | None], None],
+    ) -> NotificationRuleRecord:
+        """在单一加锁事务内完成读取、局部合并、校验与写入，消除并发 PATCH 的 TOCTOU 覆盖竞态。"""
+        now = datetime.now(UTC)
+        async with self._unit_of_work() as uow:
+            existing = await uow.notifications.get(user_id, rule_id, for_update=True)
+            if existing is None:
+                raise NotificationRuleNotFoundError("notification rule was not found")
+            event_type = values.get("event_type", existing.event_type)
+            channel = values.get("channel", existing.channel)
+            days_before = values.get("days_before", existing.days_before)
+            webhook_url = values.get(
+                "webhook_url", existing.channel_config.get("webhook_url")
+            )
+            webhook_name = values.get("webhook_name", existing.webhook_name)
+            domain_id = values.get("domain_id", existing.domain_id)
+            is_enabled = values.get("enabled", existing.is_enabled)
+            validator(
+                event_type,
+                days_before,
+                channel,
+                str(webhook_url) if webhook_url else None,
+                webhook_name,
+            )
+            if (
+                domain_id is not None
+                and await uow.domains.get(user_id, domain_id) is None
+            ):
+                raise DomainNotFoundError("domain was not found")
+            updated = NotificationRuleRecord(
+                rule_id,
+                user_id,
+                domain_id,
+                event_type,
+                days_before,
+                channel,
+                webhook_name.strip() if webhook_name else None,
+                {"webhook_url": str(webhook_url)} if webhook_url else {},
                 is_enabled,
                 existing.created_at,
                 now,
