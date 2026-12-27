@@ -627,7 +627,8 @@ class SqlAlchemyTaskRepository:
         task.lease_until = None
         task.updated_at = at
         await self._session.flush()
-        if domain is not None and domain.deleted_at is None:
+        # 仅在终态失败（无后续重试计划）时发送告警，避免瞬态抖动触发重复通知风暴。
+        if retry_at is None and domain is not None and domain.deleted_at is None:
             await self._queue_notifications(task, check, "domain.query_failed", at)
         return self._check_record(check)
 

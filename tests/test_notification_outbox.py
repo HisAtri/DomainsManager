@@ -775,3 +775,130 @@ async def test_email_outbox_respects_email_verification_setting(
             assert message.recipient_email == "unverified@example.test"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_query_failed_notification_only_enqueued_on_terminal_failure(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_application.tasks import RefreshTaskRecord
+
+    database = sqlite_database(tmp_path / "terminal-failure-outbox.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    user_id, domain_id, rule_id, task_id = uuid4(), uuid4(), uuid4(), uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="retry-alert",
+                    username_normalized="retry-alert",
+                    password_hash="hash",
+                    email="retry@example.test",
+                    email_verified_at=now,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="retry-alert.com",
+                    name_unicode="retry-alert.com",
+                    registrable_domain="retry-alert.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=rule_id,
+                    user_id=user_id,
+                    managed_domain_id=domain_id,
+                    event_type="domain.query_failed",
+                    channel="webhook",
+                    webhook_name="Failure hook",
+                    channel_config={"webhook_url": "https://hooks.example.test/fail"},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        async with factory() as uow:
+            await uow.tasks.add(
+                RefreshTaskRecord(
+                    task_id,
+                    user_id,
+                    domain_id,
+                    "retry-alert.com",
+                    "queued",
+                    False,
+                    0,
+                    now,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now,
+                ),
+                "k-retry",
+                "0" * 64,
+                now + timedelta(days=1),
+            )
+            await uow.commit()
+
+        # 瞬态可重试失败（retry_at 非空）不应入队通知。
+        async with factory() as uow:
+            claimed = await uow.tasks.claim("w1", now, now + timedelta(minutes=5))
+            assert claimed is not None
+            await uow.tasks.complete_failure(
+                claimed.id,
+                claimed.lease_token,
+                now,
+                100,
+                "network_error",
+                "transient timeout",
+                retry_at=now + timedelta(seconds=30),
+            )
+            await uow.commit()
+        async with engine.connect() as connection:
+            assert (await connection.execute(select(NotificationOutbox.id))).all() == []
+
+        # 终态失败（retry_at 为空）应入队 1 条通知。
+        later = now + timedelta(seconds=30)
+        async with factory() as uow:
+            claimed = await uow.tasks.claim("w1", later, later + timedelta(minutes=5))
+            assert claimed is not None
+            await uow.tasks.complete_failure(
+                claimed.id,
+                claimed.lease_token,
+                later,
+                100,
+                "network_error",
+                "permanent timeout",
+                retry_at=None,
+            )
+            await uow.commit()
+        async with engine.connect() as connection:
+            assert (
+                len((await connection.execute(select(NotificationOutbox.id))).all())
+                == 1
+            )
+    finally:
+        await engine.dispose()
