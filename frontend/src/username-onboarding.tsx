@@ -1,6 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "./api";
+import { SiteFooter } from "./site-config";
 import type { User } from "./types";
 
 export function UsernameOnboarding({ brand, onComplete, onLogout }: { brand: ReactNode; onComplete: (user: User) => void; onLogout: () => void }) {
@@ -31,5 +32,5 @@ export function UsernameOnboarding({ brand, onComplete, onLogout }: { brand: Rea
       <button type="submit" className="primary wide" disabled={busy || !username.trim()}>{busy && <LoaderCircle className="spin" size={17} />}{busy ? "保存中…" : "确认并继续"}</button>
     </form>
     <button type="button" className="auth-switch" disabled={busy} onClick={onLogout}>退出登录</button>
-  </section></main>;
+  </section><SiteFooter /></main>;
 }

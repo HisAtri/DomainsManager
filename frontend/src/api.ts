@@ -25,6 +25,7 @@ const errorMessages: Record<string, string> = {
   domain_error: "域名操作未能完成，请稍后重试。",
   email_domain_not_allowed: "该邮箱域名不在允许范围内，请更换其他邮箱。",
   email_verification_configuration_error: "当前邮件验证服务暂不可用，请联系管理员。",
+  email_verification_delivery_failed: "验证邮件发送失败，请稍后重试。",
   email_verification_not_pending: "当前没有待验证的邮箱地址。",
   email_verification_required: "请填写有效的邮箱地址后再继续。",
   email_verification_resend_cooldown: "发送过于频繁，请稍后再试。",

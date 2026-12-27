@@ -43,7 +43,7 @@ import {
 import { FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { AdminSettingsV2 } from "./admin-site-settings";
-import { assetSource, SiteFooter, useSiteConfig } from "./site-config";
+import { assetSource, SiteFooter, useSiteConfig, useSiteConfigLoaded } from "./site-config";
 import { SelectMenu } from "./select-menu";
 import type {
   AdminCheckPage,
@@ -349,6 +349,7 @@ function EmailVerificationPage() {
           返回首页
         </button>
       </section>
+      <SiteFooter />
     </div>
   );
 }
@@ -617,6 +618,8 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    // 邮箱验证落地页依赖 location.hash 中的 #token=...，不得执行 SPA 路由守卫覆写。
+    if (location.pathname.endsWith("/email/verify")) return;
     const guardHashNavigation = () => {
       const rawPath = hashPath();
       const next = routeFromHash();
@@ -940,6 +943,7 @@ function AuthScreen({
   onToggleTheme: () => void;
 }) {
   const siteConfig = useSiteConfig();
+  const siteConfigLoaded = useSiteConfigLoaded();
   const [register, setRegister] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1067,9 +1071,9 @@ function AuthScreen({
             </>
           )}
           {error && <div className="form-error">{error}</div>}
-          <button className="primary wide" disabled={busy || !challengeReady}>
-            {busy && <LoaderCircle className="spin" size={17} />}
-            {showRegister ? "创建并登录" : "登录"}
+          <button className="primary wide" disabled={busy || !siteConfigLoaded || !challengeReady}>
+            {(busy || !siteConfigLoaded) && <LoaderCircle className="spin" size={17} />}
+            {!siteConfigLoaded ? "正在加载站点配置…" : showRegister ? "创建并登录" : "登录"}
           </button>
         </form>
         <OAuthLoginButtons />
@@ -1088,6 +1092,7 @@ function AuthScreen({
           <p className="auth-hint">当前未开放自行注册。</p>
         )}
       </section>
+      <SiteFooter />
     </div>
   );
 }
@@ -1811,11 +1816,14 @@ function LookupResult({ check }: { check: Check | undefined }) {
             最近成功查询：{date(check.checked_at)} · {check.protocol?.toUpperCase() || "—"}
           </small>
         </div>
-        {sourceUrl && (
-          <a href={sourceUrl} target="_blank" rel="noreferrer">
-            查询来源
-          </a>
-        )}
+        {sourceUrl &&
+          (/^https?:\/\//i.test(sourceUrl) ? (
+            <a href={sourceUrl} target="_blank" rel="noreferrer">
+              查询来源
+            </a>
+          ) : (
+            <span className="muted">{sourceUrl}</span>
+          ))}
       </div>
       <dl className="lookup-grid">
         <div>

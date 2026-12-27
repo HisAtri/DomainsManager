@@ -27,6 +27,7 @@ export const defaultSiteConfig: PublicSiteConfig = {
 };
 
 const SiteConfigContext = createContext(defaultSiteConfig);
+const SiteConfigLoadedContext = createContext(false);
 export const assetSource = (value: string) => /<svg[\s>]/i.test(value.trim()) ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(value)}` : value;
 
 function replaceStyle(css: string) {
@@ -111,8 +112,17 @@ function applyConfig(config: PublicSiteConfig) {
 
 export function SiteConfigProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState(defaultSiteConfig);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
-    const load = () => api.siteConfig().then((value) => { setConfig(value); applyConfig(value); }).catch(() => applyConfig(defaultSiteConfig));
+    const load = () =>
+      api
+        .siteConfig()
+        .then((value) => {
+          setConfig(value);
+          applyConfig(value);
+        })
+        .catch(() => applyConfig(defaultSiteConfig))
+        .finally(() => setLoaded(true));
     load();
     addEventListener("site-config-updated", load);
     return () => {
@@ -123,10 +133,15 @@ export function SiteConfigProvider({ children }: { children: ReactNode }) {
       replaceAnalytics("");
     };
   }, []);
-  return <SiteConfigContext.Provider value={config}>{children}</SiteConfigContext.Provider>;
+  return (
+    <SiteConfigLoadedContext.Provider value={loaded}>
+      <SiteConfigContext.Provider value={config}>{children}</SiteConfigContext.Provider>
+    </SiteConfigLoadedContext.Provider>
+  );
 }
 
 export const useSiteConfig = () => useContext(SiteConfigContext);
+export const useSiteConfigLoaded = () => useContext(SiteConfigLoadedContext);
 
 const YEAR_SCRIPT = /<script[^>]*>\s*document\.write\(\s*(?:new Date\(\)|\(new Date\(\)\))\.getFullYear\(\)\s*\)\s*;?\s*<\/script>/gi;
 
