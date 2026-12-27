@@ -425,6 +425,7 @@ async def get_me(current: CurrentUserDependency) -> UserResponse:
     tags=["Current user"],
 )
 async def update_me(
+    http_request: Request,
     request: UpdateCurrentUserRequest,
     current: CurrentUserDependency,
     auth: AuthServiceDependency,
@@ -442,6 +443,19 @@ async def update_me(
     if request.email is not None:
         validate_allowlist(str(request.email), str(config["email_domain_allowlist"]))
     if bool(config["email_verification_enabled"]) and request.email is not None:
+        # 防止通过 PATCH /auth/me 绕过重发冷却与严格限流反复触发验证邮件中继。
+        await enforce_subject_rate_limit(
+            http_request, f"user:{current.user.id}:email_verify", "expensive"
+        )
+        if not await resend_available(session, current.user.id):
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "email_verification_resend_cooldown",
+                    "message": "please wait before requesting another verification email",
+                },
+                headers={"Retry-After": "60"},
+            )
         try:
             site_url = validate_site_url(str(config["site_url"]))
             token, link = prepare_email_verification(site_url)

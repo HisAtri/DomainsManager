@@ -391,6 +391,66 @@ async def test_bootstrap_admin_is_only_applied_to_empty_database(
 
 @pytest.mark.asyncio
 @pytest.mark.api
+async def test_profile_email_update_enforces_verification_resend_cooldown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[str] = []
+
+    async def fake_send(email: str, link: str, sessions) -> None:  # type: ignore[no-untyped-def]
+        del link, sessions
+        sent.append(email)
+
+    monkeypatch.setattr(
+        "domainsmanager_api.api.auth.send_verification_email", fake_send
+    )
+    database = tmp_path / "auth-cooldown.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(
+        db_config,
+        registration_enabled=True,
+        email_verification_enabled=True,
+        site_url="https://domains.example.com",
+    )
+    client = TestClient(
+        create_app(
+            Settings(
+                _env_file=None,
+                database_type="sqlite",
+                database_path=str(database),
+                jwt_secret_key="x" * 32,
+                refresh_token_pepper="y" * 32,
+            )
+        )
+    )
+    with client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "cooldown-user",
+                "password": "password123",
+                "email": "first@example.com",
+            },
+        )
+        assert registered.status_code == 201
+        headers = {
+            "Authorization": f"Bearer {registered.json()['tokens']['access_token']}"
+        }
+        assert sent == ["first@example.com"]
+
+        second = client.patch(
+            "/api/v1/auth/me",
+            json={"email": "second@example.com"},
+            headers=headers,
+        )
+        assert second.status_code == 429
+        assert second.json()["code"] == "email_verification_resend_cooldown"
+        assert second.headers["Retry-After"] == "60"
+        assert sent == ["first@example.com"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
 async def test_default_bootstrap_admin_logs_random_password_once(
     tmp_path: Path,
 ) -> None:
