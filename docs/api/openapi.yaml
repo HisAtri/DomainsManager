@@ -1367,7 +1367,7 @@ components:
         available_at: { type: [string, 'null'], format: date-time }
         sent_at: { type: [string, 'null'], format: date-time }
         failure_reason: { type: [string, 'null'] }
-        outcome: { type: [string, 'null'], enum: [success, redirect_rejected, rate_limited, http_error, network_error, tls_error, proxy_error, configuration_error, suppressed, null] }
+        outcome: { type: [string, 'null'], enum: [success, redirect_rejected, rate_limited, http_error, network_error, tls_error, proxy_error, configuration_error, suppressed, auth_error, recipient_rejected, smtp_error, lease_expired_exhausted, null] }
         response_status: { type: [string, 'null'], examples: ['204', '301', '429', '4**', '5**'] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -1574,7 +1574,6 @@ components:
       minProperties: 1
       properties:
         email: { type: [string, 'null'], format: email, maxLength: 320 }
-        settings: { $ref: '#/components/schemas/UserSettingsPatch' }
     BanUserRequest:
       type: object
       additionalProperties: false
@@ -1664,6 +1663,8 @@ components:
         expiration_status: { type: string, enum: [active, grace_period, expired, released, unknown] }
         expiration_checked_at: { type: [string, 'null'], format: date-time }
         registrar_rdap_url: { type: [string, 'null'], format: uri }
+        registry_updated_at: { type: [string, 'null'], format: date-time }
+        dnssec_enabled: { type: [boolean, 'null'] }
         version: { type: integer, minimum: 1 }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -1674,6 +1675,7 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 253 }
         monitor_enabled: { type: boolean, default: true }
+        turnstile_token: { type: [string, 'null'], maxLength: 4096 }
     CreateDomainResult:
       type: object
       additionalProperties: false
@@ -1720,6 +1722,7 @@ components:
       additionalProperties: false
       properties:
         force_refresh: { type: boolean, default: false }
+        turnstile_token: { type: [string, 'null'], maxLength: 4096 }
     AdminRefreshDomainRequest:
       type: object
       additionalProperties: false
@@ -1758,7 +1761,7 @@ components:
       additionalProperties: false
       required: [code, message, source_check_id, fresh_until]
       properties:
-        code: { type: string, enum: [refreshed, data_fresh, failed] }
+        code: { type: string, enum: [refreshed, data_fresh, failed, domain_deleted] }
         message: { type: [string, 'null'] }
         source_check_id: { type: [string, 'null'], format: uuid }
         fresh_until: { type: [string, 'null'], format: date-time }
@@ -1785,6 +1788,8 @@ components:
         updated_at: { type: [string, 'null'], format: date-time }
         minimum: { type: [number, 'null'] }
         maximum: { type: [number, 'null'] }
+        unit: { type: [string, 'null'] }
+        choices: { type: [array, 'null'], items: { type: string } }
         live: { type: boolean }
         editor: { type: string, enum: [input, asset, links, textarea, code] }
         language: { type: [string, 'null'] }
@@ -1815,6 +1820,7 @@ components:
         pow_mode: { type: string, enum: [disabled, pbkdf2_sha256] }
         turnstile_site_key: { type: string }
         site_name: { type: string }
+        site_url: { type: string }
         site_logo: { type: string }
         site_favicon: { type: string }
         footer_links: { type: array, items: { $ref: '#/components/schemas/FooterLink' } }
@@ -1850,8 +1856,6 @@ components:
         source: { type: [string, 'null'] }
         snapshot: { anyOf: [{ $ref: '#/components/schemas/DomainSnapshot' }, { type: 'null' }] }
         changed_fields: { type: array, items: { type: string } }
-        parser_key: { type: [string, 'null'] }
-        parser_version: { type: [string, 'null'] }
         is_stale: { type: boolean }
         created_at: { type: string, format: date-time }
     DomainCheckPage:

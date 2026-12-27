@@ -224,7 +224,24 @@ def test_site_config_etag_changes_for_anti_bot_and_email_verification(
             == 304
         )
 
-        # 变更 anti_bot_mode 与 turnstile_site_key 必须使旧 ETag 失效。
+        # 先配置 Turnstile 密钥再切换模式，验证 anti_bot_mode 与 turnstile_site_key 变更均使旧 ETag 失效。
+        assert (
+            client.put(
+                "/api/v1/admin/settings",
+                json={
+                    "settings": [
+                        {"key": "turnstile_site_key", "version": 0, "value": "pk_init"},
+                        {
+                            "key": "turnstile_secret_key",
+                            "version": 0,
+                            "value": "sk_init",
+                        },
+                    ]
+                },
+                headers=headers,
+            ).status_code
+            == 200
+        )
         updated_bot = client.put(
             "/api/v1/admin/settings/anti_bot_mode",
             json={"value": "turnstile"},
@@ -240,7 +257,7 @@ def test_site_config_etag_changes_for_anti_bot_and_email_verification(
         updated_key = client.put(
             "/api/v1/admin/settings/turnstile_site_key",
             json={"value": "pk_test_123"},
-            headers={**headers, "If-Match": "0"},
+            headers={**headers, "If-Match": "1"},
         )
         assert updated_key.status_code == 200
         third = client.get("/api/v1/site/config", headers={"If-None-Match": etag_2})
