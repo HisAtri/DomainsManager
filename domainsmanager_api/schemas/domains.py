@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -86,6 +86,19 @@ class DomainListParameters(StrictModel):
 
     @model_validator(mode="after")
     def validate_expiry_range(self) -> DomainListParameters:
+        # 统一将无时区查询时间按 UTC 规范化，避免混传 naive/aware 时区触发 TypeError (HTTP 500)。
+        if self.expires_from is not None:
+            self.expires_from = (
+                self.expires_from.replace(tzinfo=UTC)
+                if self.expires_from.tzinfo is None
+                else self.expires_from.astimezone(UTC)
+            )
+        if self.expires_to is not None:
+            self.expires_to = (
+                self.expires_to.replace(tzinfo=UTC)
+                if self.expires_to.tzinfo is None
+                else self.expires_to.astimezone(UTC)
+            )
         if (
             self.expires_from is not None
             and self.expires_to is not None

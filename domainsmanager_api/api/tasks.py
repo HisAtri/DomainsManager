@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -208,6 +208,19 @@ async def list_domain_checks(
     checked_from: datetime | None = None,
     checked_to: datetime | None = None,
 ) -> DomainCheckPageResponse:
+    # 统一将无时区查询时间按 UTC 规范化，避免混传 naive/aware 时区触发 TypeError (HTTP 500)。
+    if checked_from is not None:
+        checked_from = (
+            checked_from.replace(tzinfo=UTC)
+            if checked_from.tzinfo is None
+            else checked_from.astimezone(UTC)
+        )
+    if checked_to is not None:
+        checked_to = (
+            checked_to.replace(tzinfo=UTC)
+            if checked_to.tzinfo is None
+            else checked_to.astimezone(UTC)
+        )
     if (
         checked_from is not None
         and checked_to is not None

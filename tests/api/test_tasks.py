@@ -324,3 +324,36 @@ async def test_soft_deleting_domain_with_queued_task_serializes_domain_deleted(
         admin_single = client.get(f"/api/v1/admin/tasks/{task_id}", headers=headers)
         assert admin_single.status_code == 200
         assert admin_single.json()["result"]["code"] == "domain_deleted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_domain_checks_accept_mixed_naive_and_aware_range_params(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        headers = user_headers(client, "checks-tz-user")
+        domain = client.post(
+            "/api/v1/domains",
+            json={"name": "tz-example.com", "monitor_enabled": False},
+            headers=headers,
+        ).json()["domain"]
+        valid = client.get(
+            f"/api/v1/domains/{domain['id']}/checks",
+            params={
+                "checked_from": "2026-01-01T00:00:00",
+                "checked_to": "2026-02-01T00:00:00Z",
+            },
+            headers=headers,
+        )
+        assert valid.status_code == 200
+        inverted = client.get(
+            f"/api/v1/domains/{domain['id']}/checks",
+            params={
+                "checked_from": "2026-03-01T00:00:00",
+                "checked_to": "2026-02-01T00:00:00Z",
+            },
+            headers=headers,
+        )
+        assert inverted.status_code == 422

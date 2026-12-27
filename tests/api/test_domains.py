@@ -340,3 +340,31 @@ def test_warning_days_from_preferences_ignores_booleans_and_non_positive() -> No
         )
         == 14
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_domain_list_accepts_mixed_naive_and_aware_expiry_params(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        headers = register(client, "tz-user")
+        valid = client.get(
+            "/api/v1/domains",
+            params={
+                "expires_from": "2026-01-01T00:00:00",
+                "expires_to": "2026-02-01T00:00:00Z",
+            },
+            headers=headers,
+        )
+        assert valid.status_code == 200
+        inverted = client.get(
+            "/api/v1/domains",
+            params={
+                "expires_from": "2026-03-01T00:00:00",
+                "expires_to": "2026-02-01T00:00:00Z",
+            },
+            headers=headers,
+        )
+        assert inverted.status_code == 422
