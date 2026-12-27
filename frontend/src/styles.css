@@ -694,6 +694,9 @@ tbody tr:hover { background: var(--dm-soft); }
 .picasso-setting-editor .footer-links-editor { display: grid; gap: 8px; }
 .picasso-setting-editor .asset-preview { margin-top: 0; }
 .picasso-setting-row.editor-code, .picasso-setting-row.editor-links { padding-top: 4px; }
+.picasso-setting-subsection { margin-top: 16px; padding: 16px; border: 1px solid var(--dm-border); border-radius: 10px; background: var(--dm-raised); }
+.picasso-setting-subsection h3 { margin: 0 0 14px; color: var(--dm-muted); font-size: 13px; font-weight: 600; line-height: 1.25; }
+.picasso-setting-subsection input, .picasso-setting-subsection .select-trigger { background: var(--dm-surface); }
 .rate-limit-policies { display: grid; gap: 14px; }
 .rate-limit-policies + .picasso-setting-list { margin-top: 20px; }
 .rate-limit-policy { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px; border: 1px solid var(--dm-border); border-radius: 10px; background: var(--dm-raised); }

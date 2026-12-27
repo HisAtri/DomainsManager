@@ -856,6 +856,8 @@ function ImageCaptcha({
   generation: number;
   onChange: (value: { token: string; answer: string } | null) => void;
 }) {
+  const siteConfig = useSiteConfig();
+  const powEnabled = siteConfig.pow_mode !== "disabled";
   const [challenge, setChallenge] = useState<{ image: string; token: string } | null>(null);
   const [answer, setAnswer] = useState("");
   const [loading, setLoading] = useState(true);
@@ -870,26 +872,26 @@ function ImageCaptcha({
     setLoading(true);
     setLoadError(false);
     onChange(null);
-    // 图形验证码下发受独立 PoW 算力速率限制保护，先在后台计算前置 PoW 再通过 X-PoW-Payload 请求图片。
-    solvePow("captcha", controller.signal)
-      .then((powPayload) => {
-        if (controller.signal.aborted) return null;
-        return api.captcha(operation, powPayload);
-      })
-      .then(
-        (next) => {
-          if (controller.signal.aborted || !next) return;
-          setChallenge(next);
-          setLoading(false);
-        },
-        () => {
-          if (controller.signal.aborted) return;
-          setChallenge(null);
-          setLoadError(true);
-          setLoading(false);
-        },
-      );
-  }, [operation, onChange]);
+    // 仅在启用 PoW 时按需加载并计算前置算力证明；关闭时直接请求验证码，不加载任何 PoW JS。
+    const requestChallenge = powEnabled
+      ? solvePow("captcha", controller.signal).then((powPayload) =>
+          controller.signal.aborted ? null : api.captcha(operation, powPayload),
+        )
+      : api.captcha(operation);
+    requestChallenge.then(
+      (next) => {
+        if (controller.signal.aborted || !next) return;
+        setChallenge(next);
+        setLoading(false);
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        setChallenge(null);
+        setLoadError(true);
+        setLoading(false);
+      },
+    );
+  }, [operation, powEnabled, onChange]);
 
   useEffect(() => {
     load();
@@ -947,10 +949,11 @@ function AuthScreen({
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
   const canRegister = siteConfig.registration_enabled;
   const showRegister = register && canRegister;
-  // Turnstile 模式下并行计算前置 PoW，确保发送至后端的验证请求带有有效算力证明，防止验证放大。
+  const turnstilePowEnabled = siteConfig.anti_bot_mode === "turnstile" && siteConfig.pow_mode !== "disabled";
+  // Turnstile 且开启 PoW 时并行计算前置算力证明；关闭 PoW 时不加载相关脚本。
   const pow = usePowChallenge({
     operation: showRegister ? "register" : "login",
-    enabled: siteConfig.anti_bot_mode === "turnstile",
+    enabled: turnstilePowEnabled,
     active: true,
   });
   const challengeReady =
@@ -998,7 +1001,7 @@ function AuthScreen({
       if (siteConfig.anti_bot_mode === "turnstile") {
         setTurnstileToken(null);
         setTurnstileGeneration((value) => value + 1);
-        pow.retry();
+        if (turnstilePowEnabled) pow.retry();
       }
     } finally {
       setBusy(false);
@@ -1060,7 +1063,7 @@ function AuthScreen({
                 action={showRegister ? "register" : "login"}
                 onChange={setTurnstileToken}
               />
-              {pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
+              {turnstilePowEnabled && pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
             </>
           )}
           {error && <div className="form-error">{error}</div>}
@@ -1649,10 +1652,11 @@ function AddDomain({
   const [error, setError] = useState<string | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
-  // 启用任意反机器人模式时均并行计算前置 PoW（图形验证码下作为无感验证，Turnstile 下作为前置防放大门卫）。
+  // 仅在启用反机器人且 PoW 方式不为关闭时才加载并计算前置 PoW。
+  const powEnabled = siteConfig.anti_bot_mode !== "disabled" && siteConfig.pow_mode !== "disabled";
   const pow = usePowChallenge({
     operation: "create_domain",
-    enabled: siteConfig.anti_bot_mode !== "disabled",
+    enabled: powEnabled,
     active: open,
   });
 
@@ -1679,7 +1683,7 @@ function AddDomain({
       setName("");
     } catch (err) {
       // 提交一旦到达服务端验证就会消耗一次性 PoW，无论业务或校验失败均需重新计算。
-      if (siteConfig.anti_bot_mode !== "disabled") pow.retry();
+      if (powEnabled) pow.retry();
       if (siteConfig.anti_bot_mode === "turnstile") {
         setTurnstileToken(null);
         setTurnstileGeneration((value) => value + 1);
@@ -1723,7 +1727,7 @@ function AddDomain({
                 <Switch.Thumb className="switch-thumb" />
               </Switch.Root>
             </label>
-            {siteConfig.anti_bot_mode === "image_captcha" && <PowStatus state={pow.state} onRetry={pow.retry} />}
+            {siteConfig.anti_bot_mode === "image_captcha" && powEnabled && <PowStatus state={pow.state} onRetry={pow.retry} />}
             {siteConfig.anti_bot_mode === "turnstile" && (
               <>
                 <TurnstileChallenge
@@ -1732,7 +1736,7 @@ function AddDomain({
                   action="create_domain"
                   onChange={setTurnstileToken}
                 />
-                {pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
+                {powEnabled && pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
               </>
             )}
             {error && (
@@ -1962,7 +1966,7 @@ function DomainDetail({
     setRefreshMode(force ? "force" : "normal");
     try {
       let payload: string | undefined;
-      if (siteConfig.anti_bot_mode !== "disabled") {
+      if (siteConfig.anti_bot_mode !== "disabled" && siteConfig.pow_mode !== "disabled") {
         setPowSolving(true);
         payload = await solvePow("refresh_domain", controller.signal);
         if (controller.signal.aborted) return;

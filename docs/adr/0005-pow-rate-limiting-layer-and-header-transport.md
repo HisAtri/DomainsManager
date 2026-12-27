@@ -18,7 +18,8 @@
 1. **明确模块边界：反机器人 vs 速率限制**
    - **反机器人模块（`domainsmanager_api/anti_bot.py`）**：只并列提供两种人机验证方式——**图形验证码**与 **Cloudflare Turnstile**。
    - **速率限制模块（`domainsmanager_api/rate_limit.py` + `domainsmanager_api/pow.py`）**：并列提供三种互补/可替代的速率控制策略——**用户与会话速率限制**、**匿名 IP 速率限制（`X-Real-IP`）**与**算力速率限制（PoW）**。
-   - 后台设置页「系统设置 → 安全设置」同步将 `pow_difficulty` 从“图形验证码样式”移至“操作频率限制”，与用户配额和 `X-Real-IP` 开关并列展示。
+   - 后台设置页「系统设置 → 安全设置」以 **人机验证** 与 **速率限制** 作为两大一级区块：图形验证码样式与 Cloudflare Turnstile 作为「人机验证」的下级子区域按选项显隐；**PoW 方式**（`pow_mode`：`disabled` / `pbkdf2_sha256`）置于「速率限制」区块内与用户配额、`X-Real-IP` 开关并列，选中 `PBKDF2/SHA-256` 时展开下级难度子区域（`pow_difficulty`），切换选项时仅隐藏控件而保留既有配置值不清空。
+   - 前端将 `altcha/lib` 与 `pbkdf2` Worker 改为动态按需 `import()`，当 `pow_mode == "disabled"`（通过 `/api/v1/site/config` 下发并纳入 ETag）时，浏览器不下载也不执行 PoW 相关 JS。
 
 2. **PoW 保护所有高成本反机器人入口**
    - `GET /api/v1/anti-bot/pow` 在任意启用反机器人模式（`image_captcha` 或 `turnstile`）下开放，支持 `operation`：`captcha`、`register`、`login`、`create_domain`、`refresh_domain`。

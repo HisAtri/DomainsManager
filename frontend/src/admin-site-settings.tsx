@@ -9,7 +9,8 @@ import { SelectMenu } from "./select-menu";
 
 type Draft = Record<string, unknown>;
 
-type SettingsSection = { title?: string; keys: readonly string[]; enabledKey?: string };
+type SettingsSubsection = { title: string; keys: readonly string[]; when?: (draft: Draft) => boolean };
+type SettingsSection = { title?: string; keys: readonly string[]; enabledKey?: string; subsections?: readonly SettingsSubsection[] };
 type SettingsGroup = { id: string; title: string; description: string; icon: LucideIcon; sections: readonly SettingsSection[] };
 
 // 速率限制并列包含用户限流、匿名 IP 限流（X-Real-IP）与算力限流（PoW），清晰体现互补与替代关系。
@@ -19,14 +20,35 @@ const RATE_LIMIT_SECTION_KEYS = [
   "expensive_rate_limit_attempts",
   "expensive_rate_limit_window_seconds",
   "anonymous_ip_rate_limit_enabled",
-  "pow_difficulty",
+  "pow_mode",
 ] as const;
-const RATE_LIMIT_SECTION_KEY_SET: ReadonlySet<string> = new Set(RATE_LIMIT_SECTION_KEYS);
 
 // 为系统设置二级导航分配语义化图标，与主侧边栏保持一致的扁平化图标语言。
 const SITE_GROUPS: readonly SettingsGroup[] = [
   { id: "site", title: "站点信息", description: "站点名称、Logo 与对外访问地址", icon: Globe, sections: [{ title: "基本信息", keys: ["site_name", "site_url", "site_logo", "site_favicon"] }] },
-  { id: "security", title: "安全设置", description: "人机验证与操作频率限制策略", icon: Shield, sections: [{ keys: ["anti_bot_mode"] }, { title: "图形验证码样式", keys: ["captcha_rotate", "captcha_offset", "captcha_warp"] }, { title: "Cloudflare Turnstile", keys: ["turnstile_site_key", "turnstile_secret_key"] }, { title: "操作频率限制", keys: RATE_LIMIT_SECTION_KEYS }] },
+  {
+    id: "security",
+    title: "安全设置",
+    description: "人机验证与速率限制策略",
+    icon: Shield,
+    sections: [
+      {
+        title: "人机验证",
+        keys: ["anti_bot_mode"],
+        subsections: [
+          { title: "图形验证码样式", keys: ["captcha_rotate", "captcha_offset", "captcha_warp"], when: (draft) => draft.anti_bot_mode === "image_captcha" },
+          { title: "Cloudflare Turnstile", keys: ["turnstile_site_key", "turnstile_secret_key"], when: (draft) => draft.anti_bot_mode === "turnstile" },
+        ],
+      },
+      {
+        title: "速率限制",
+        keys: RATE_LIMIT_SECTION_KEYS,
+        subsections: [
+          { title: "PBKDF2/SHA-256", keys: ["pow_difficulty"], when: (draft) => draft.pow_mode === "pbkdf2_sha256" },
+        ],
+      },
+    ],
+  },
   { id: "oauth", title: "第三方登录", description: "允许用户通过 GitHub 或 LinuxDo 账号登录。", icon: KeyRound, sections: [{ title: "GitHub OAuth App", enabledKey: "github_enabled", keys: ["github_client_id", "github_client_secret"] }, { title: "LinuxDo Connect", enabledKey: "linuxdo_enabled", keys: ["linuxdo_client_id", "linuxdo_client_secret"] }, { title: "登录授权时效", keys: ["oauth_attempt_ttl_seconds"] }] },
   { id: "footer", title: "页脚配置", description: "页脚展示的链接、版权与备案信息", icon: PanelBottom, sections: [{ title: "页脚内容", keys: ["footer_links", "footer_copyright"] }, { title: "备案信息", keys: ["icp_number", "police_record_number"] }] },
   { id: "inject", title: "代码注入", description: "向所有前台页面加入自定义样式、脚本与 HTML", icon: Code2, sections: [{ title: "样式与脚本", keys: ["custom_css", "custom_javascript"] }, { title: "HTML 注入", keys: ["head_html", "body_end_html"] }, { title: "网站统计", keys: ["analytics_code"] }] },
@@ -71,6 +93,7 @@ function SettingEditor({ setting, value, onChange }: { setting: GlobalSetting; v
 function choiceLabel(key: string, value: string) {
   const labels: Record<string, Record<string, string>> = {
     anti_bot_mode: { disabled: "关闭", image_captcha: "图形验证码", turnstile: "Turnstile" },
+    pow_mode: { disabled: "关闭", pbkdf2_sha256: "PBKDF2/SHA-256" },
     pow_difficulty: { easy: "简单", medium: "中等", hard: "困难" },
   };
   return labels[key]?.[value] ?? value;
@@ -141,8 +164,19 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
   }, [settings]);
   const groups: readonly SettingsGroup[] = [...SITE_GROUPS, ...(runtimeGroup ? [runtimeGroup] : []), ...(notificationGroup ? [notificationGroup] : [])];
   const activeGroup = groups.find((group) => group.id === activeId) ?? groups[0];
-  const antiBotMode = String(draft.anti_bot_mode ?? "disabled");
-  const sections = (activeGroup?.sections ?? []).map((section) => ({ title: section.title, enabledKey: section.enabledKey, settings: section.keys.map((key) => settings.find((item) => item.key === key)).filter((item): item is GlobalSetting => Boolean(item)).filter((setting) => activeGroup?.id !== "security" || setting.key === "anti_bot_mode" || RATE_LIMIT_SECTION_KEY_SET.has(setting.key) || (antiBotMode === "image_captcha" && ["captcha_rotate", "captcha_offset", "captcha_warp"].includes(setting.key)) || (antiBotMode === "turnstile" && ["turnstile_site_key", "turnstile_secret_key"].includes(setting.key))) })).filter((section) => section.settings.length);
+  // 下级子区域仅按草稿选项显隐，切走时绝不清空或覆盖 draft 中已保留的参数值。
+  const sections = (activeGroup?.sections ?? []).map((section) => ({
+    title: section.title,
+    enabledKey: section.enabledKey,
+    settings: section.keys.map((key) => settings.find((item) => item.key === key)).filter((item): item is GlobalSetting => Boolean(item)),
+    subsections: (section.subsections ?? [])
+      .filter((subsection) => !subsection.when || subsection.when(draft))
+      .map((subsection) => ({
+        title: subsection.title,
+        settings: subsection.keys.map((key) => settings.find((item) => item.key === key)).filter((item): item is GlobalSetting => Boolean(item)),
+      }))
+      .filter((subsection) => subsection.settings.length),
+  })).filter((section) => section.settings.length || section.subsections.length);
   const dirtySettings = settings.filter((item) => !same(draft[item.key], displayValue(item)));
   const dirty = dirtySettings.length > 0;
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
@@ -181,5 +215,6 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
     {section.title && <header className={section.enabledKey ? "oauth-provider-heading" : undefined}><h2>{section.title}</h2>{section.enabledKey && <Switch.Root className="switch" aria-label={`启用 ${section.title} 登录`} checked={Boolean(draft[section.enabledKey])} disabled={saving} onCheckedChange={(value) => change(section.enabledKey!, value)}><Switch.Thumb className="switch-thumb" /></Switch.Root>}</header>}
     {section.settings.some((setting) => RATE_LIMIT_KEYS.has(setting.key)) && <RateLimitSettings settings={section.settings} draft={draft} onChange={change} />}
     {section.settings.some((setting) => !RATE_LIMIT_KEYS.has(setting.key)) && <div className="picasso-setting-list">{section.settings.filter((setting) => !RATE_LIMIT_KEYS.has(setting.key)).map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div>}
+    {section.subsections.map((subsection) => <div className="picasso-setting-subsection" key={subsection.title}><h3>{subsection.title}</h3><div className="picasso-setting-list">{subsection.settings.map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div></div>)}
   </section>)}{activeGroup?.id === "notifications" && <TestEmailControl onMessage={onMessage} />}{!settings.length && (loadError ? <div className="empty"><p>设置加载失败，请重试。</p><button type="button" className="secondary" onClick={load}>重新加载</button></div> : loading ? <div className="empty">正在读取设置…</div> : <div className="empty">暂无可配置设置</div>)}</section></div></div>;
 }

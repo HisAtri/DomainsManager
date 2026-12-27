@@ -477,3 +477,98 @@ async def test_captcha_issuance_and_tokens_are_protected_by_pow_and_single_use(
         )
         assert replayed_create.status_code == 422
         assert replayed_create.json()["code"] == "anti_bot_verification_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_pow_mode_disabled_skips_pow_and_preserves_difficulty_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def siteverify(_client, _url: str, *, data: dict[str, str]):
+        action = data["response"].removeprefix("token-")
+        return httpx.Response(200, json={"success": True, "action": action})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", siteverify)
+    client = await make_client(tmp_path)
+    with client:
+        owner = user_headers(client, "no-pow-owner")
+        admin = admin_headers(client)
+
+        def save_settings(updates: dict[str, object]) -> dict[str, object]:
+            current = client.get("/api/v1/admin/settings", headers=admin).json()
+            versions = {item["key"]: item["version"] for item in current}
+            saved = client.put(
+                "/api/v1/admin/settings",
+                headers=admin,
+                json={
+                    "settings": [
+                        {"key": key, "value": value, "version": versions[key]}
+                        for key, value in updates.items()
+                    ]
+                },
+            )
+            assert saved.status_code == 200
+            return {item["key"]: item["value"] for item in saved.json()}
+
+        # 先设置难度为 hard，再将 pow_mode 切为 disabled，验证难度值被保留且不被覆盖。
+        save_settings(
+            {
+                "anti_bot_mode": "image_captcha",
+                "pow_difficulty": "hard",
+                "pow_mode": "disabled",
+            }
+        )
+        all_settings = {
+            item["key"]: item["value"]
+            for item in client.get("/api/v1/admin/settings", headers=admin).json()
+        }
+        assert all_settings["pow_mode"] == "disabled"
+        assert all_settings["pow_difficulty"] == "hard"
+
+        assert client.get("/api/v1/anti-bot/pow?operation=captcha").status_code == 404
+        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 200
+        assert (
+            client.post(
+                "/api/v1/domains",
+                json={"name": "nopow-example.com", "monitor_enabled": False},
+                headers=owner,
+            ).status_code
+            == 201
+        )
+
+        # Turnstile 模式在 pow_mode=disabled 时不要求 X-PoW-Payload，仍正常校验 Turnstile。
+        save_settings(
+            {
+                "anti_bot_mode": "turnstile",
+                "turnstile_site_key": "site-key",
+                "turnstile_secret_key": "secret-key",
+            }
+        )
+        logged_in = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "no-pow-owner",
+                "password": "123456",
+                "turnstile_token": "token-login",
+            },
+        )
+        assert logged_in.status_code == 200
+
+        # 切回 pbkdf2_sha256 后，原难度配置仍在且重新强制要求 PoW。
+        save_settings({"pow_mode": "pbkdf2_sha256"})
+        restored = {
+            item["key"]: item["value"]
+            for item in client.get("/api/v1/admin/settings", headers=admin).json()
+        }
+        assert restored["pow_difficulty"] == "hard"
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={
+                    "username": "no-pow-owner",
+                    "password": "123456",
+                    "turnstile_token": "token-login",
+                },
+            ).status_code
+            == 422
+        )

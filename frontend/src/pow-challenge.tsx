@@ -1,5 +1,4 @@
-import { solveChallengeWorkers, type Challenge } from "altcha/lib";
-import Pbkdf2Worker from "../node_modules/altcha/dist/workers/pbkdf2.js?worker";
+import type { Challenge } from "altcha/lib";
 import { AlertCircle, CheckCircle2, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
@@ -8,6 +7,15 @@ export type PowOperation = "captcha" | "register" | "login" | "create_domain" | 
 export type PowState = "idle" | "solving" | "verified" | "failed";
 
 const TIMEOUT_MS = 90_000;
+
+// 按需动态加载 altcha 与 PBKDF2 Worker，确保管理员关闭 PoW 时浏览器完全不下载也不执行相关 JS。
+async function loadPbkdf2Solver() {
+  const [{ solveChallengeWorkers }, workerModule] = await Promise.all([
+    import("altcha/lib"),
+    import("../node_modules/altcha/dist/workers/pbkdf2.js?worker"),
+  ]);
+  return { solveChallengeWorkers, Pbkdf2Worker: workerModule.default };
+}
 
 function abortedError() {
   return new DOMException("Aborted", "AbortError");
@@ -28,6 +36,8 @@ export async function solvePow(operation: PowOperation, signal: AbortSignal): Pr
   const onAbort = () => controller.abort();
   signal.addEventListener("abort", onAbort);
   try {
+    const { solveChallengeWorkers, Pbkdf2Worker } = await loadPbkdf2Solver();
+    if (signal.aborted) throw abortedError();
     const solution = await solveChallengeWorkers({
       challenge,
       controller,

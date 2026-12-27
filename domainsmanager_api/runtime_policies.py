@@ -20,6 +20,7 @@ class RuntimePolicies(BaseModel):
     captcha_rotate: bool = True
     captcha_offset: bool = True
     captcha_warp: bool = True
+    pow_mode: Literal["disabled", "pbkdf2_sha256"] = "pbkdf2_sha256"
     pow_difficulty: Literal["easy", "medium", "hard"] = "medium"
     turnstile_site_key: str = ""
     turnstile_secret_key: str = ""

@@ -123,7 +123,7 @@ async def captcha(
     }:
         raise HTTPException(404)
     # 下发图形验证码属于较高 CPU 成本操作，先通过 PoW 算力速率限制门卫再渲染图片。
-    await verify_pow(request, "captcha")
+    await verify_pow(request, session, "captcha")
     answer = "".join(
         secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(5)
     )
@@ -196,10 +196,10 @@ async def verify(
                 reject()
         else:
             # 图形验证码模式下，新增与刷新域名继续使用 PoW 作为无感校验方案。
-            await verify_pow(request, operation)
+            await verify_pow(request, session, operation)
         return
     # Turnstile 模式下先过 PoW 算力门卫，阻止客户端发海量无效令牌迫使服务端高频请求 Cloudflare siteverify。
-    await verify_pow(request, operation)
+    await verify_pow(request, session, operation)
     if (
         not settings["turnstile_secret_key"]
         or not turnstile_token

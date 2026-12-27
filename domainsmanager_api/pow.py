@@ -45,8 +45,8 @@ def _reject_pow() -> None:
 
 async def _load_pow_settings(
     session: AsyncSession, request: Request
-) -> tuple[str, str]:
-    keys = ("anti_bot_mode", "pow_difficulty")
+) -> tuple[str, str, str]:
+    keys = ("anti_bot_mode", "pow_mode", "pow_difficulty")
     values: dict[str, str] = {}
     for key in keys:
         row = await session.get(GlobalSetting, key)
@@ -56,7 +56,7 @@ async def _load_pow_settings(
             )
         else:
             values[key] = str(row.value)
-    return values["anti_bot_mode"], values["pow_difficulty"]
+    return values["anti_bot_mode"], values["pow_mode"], values["pow_difficulty"]
 
 
 @router.get("/pow", operation_id="getPowChallenge")
@@ -67,8 +67,8 @@ async def issue_pow_challenge(
 ) -> dict:
     """下发绑定操作类型与 128-bit 随机 ID 的 ALTCHA 工作量证明挑战。"""
     await enforce_anonymous_ip_rate_limit(request, "anti_bot:pow:ip", "normal")
-    anti_bot_mode, pow_difficulty = await _load_pow_settings(session, request)
-    if anti_bot_mode == "disabled":
+    anti_bot_mode, pow_mode, pow_difficulty = await _load_pow_settings(session, request)
+    if anti_bot_mode == "disabled" or pow_mode == "disabled":
         raise HTTPException(404)
     cost = _COSTS.get(pow_difficulty, _COSTS["medium"])
     challenge = create_challenge(
@@ -82,8 +82,13 @@ async def issue_pow_challenge(
     return challenge.to_dict()
 
 
-async def verify_pow(request: Request, operation: PowOperation) -> None:
+async def verify_pow(
+    request: Request, session: AsyncSession, operation: PowOperation
+) -> None:
     """校验请求头中的 `X-PoW-Payload`，确保解合法、操作匹配且仅可消费一次。"""
+    _, pow_mode, _ = await _load_pow_settings(session, request)
+    if pow_mode == "disabled":
+        return
     pow_payload = (request.headers.get(POW_HEADER_NAME) or "").strip()
     if not pow_payload or len(pow_payload) > _MAX_POW_HEADER_LENGTH:
         _reject_pow()

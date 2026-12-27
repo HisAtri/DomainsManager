@@ -22,6 +22,7 @@ _EXTRA_PUBLIC_KEYS = (
     "smtp_enabled",
     "email_verification_enabled",
     "anti_bot_mode",
+    "pow_mode",
     "turnstile_site_key",
 )
 
@@ -90,6 +91,7 @@ async def get_public_site_config(
         smtp_enabled=read_bool("smtp_enabled"),
         email_verification_enabled=read_bool("email_verification_enabled"),
         anti_bot_mode=read_str("anti_bot_mode"),
+        pow_mode=read_str("pow_mode"),
         turnstile_site_key=read_str("turnstile_site_key"),
         **values,
     )

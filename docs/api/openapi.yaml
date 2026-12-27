@@ -1783,6 +1783,7 @@ components:
         smtp_enabled: { type: boolean }
         email_verification_enabled: { type: boolean }
         anti_bot_mode: { type: string }
+        pow_mode: { type: string, enum: [disabled, pbkdf2_sha256] }
         turnstile_site_key: { type: string }
         site_name: { type: string }
         site_logo: { type: string }

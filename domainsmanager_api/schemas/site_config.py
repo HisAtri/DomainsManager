@@ -16,6 +16,7 @@ class PublicSiteConfig(StrictModel):
     smtp_enabled: bool
     email_verification_enabled: bool = False
     anti_bot_mode: str = "disabled"
+    pow_mode: str = "pbkdf2_sha256"
     turnstile_site_key: str = ""
     site_name: str
     site_url: str
