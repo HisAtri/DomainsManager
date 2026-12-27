@@ -54,10 +54,11 @@ def validate_site_url(value: str) -> str:
         or not parsed.netloc
         or parsed.username
         or parsed.password
+        or parsed.query
         or parsed.fragment
     ):
         raise ValueError(
-            "site URL must be an absolute HTTP(S) URL without credentials or fragment"
+            "site URL must be an absolute HTTP(S) URL without credentials, query, or fragment"
         )
     return value.strip().rstrip("/")
 

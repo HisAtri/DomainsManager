@@ -67,6 +67,13 @@ class RuntimePolicies(BaseModel):
             raise ValueError(
                 "notification retry max seconds must not be less than the base delay"
             )
+        if self.anti_bot_mode == "turnstile" and (
+            not self.turnstile_site_key.strip() or not self.turnstile_secret_key.strip()
+        ):
+            raise ValueError(
+                "turnstile_site_key and turnstile_secret_key are required "
+                "when anti_bot_mode is turnstile"
+            )
         if self.webhook_proxy_url:
             proxy = urlsplit(self.webhook_proxy_url)
             if proxy.scheme not in {"http", "socks5"} or not proxy.hostname:

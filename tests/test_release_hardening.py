@@ -751,3 +751,90 @@ def test_lifespan_rejects_multi_worker_without_auth_secrets(
         TestClient(app),
     ):
         pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_settings_validate_turnstile_keys_site_url_and_smtp_from(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "settings-validation.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    client = TestClient(
+        create_app(
+            Settings(
+                _env_file=None,
+                database_type="sqlite",
+                database_path=str(database),
+                jwt_secret_key="x",
+                refresh_token_pepper="y",
+                bootstrap_admin_username="cfg-admin",
+                bootstrap_admin_password="Password123!",
+            )
+        )
+    )
+    with client:
+        login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "cfg-admin", "password": "Password123!"},
+        )
+        headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
+
+        # 未配置 Turnstile 密钥时禁止启用 turnstile 模式，防止全局锁死登录。
+        no_keys = client.put(
+            "/api/v1/admin/settings/anti_bot_mode",
+            json={"value": "turnstile"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert no_keys.status_code == 422
+
+        with_keys = client.put(
+            "/api/v1/admin/settings",
+            json={
+                "settings": [
+                    {"key": "anti_bot_mode", "version": 0, "value": "turnstile"},
+                    {"key": "turnstile_site_key", "version": 0, "value": "site-key"},
+                    {"key": "turnstile_secret_key", "version": 0, "value": "sec-key"},
+                ]
+            },
+            headers=headers,
+        )
+        assert with_keys.status_code == 200
+
+        # 非法 site_url 应在保存时直接拒绝。
+        bad_url = client.put(
+            "/api/v1/admin/settings/site_url",
+            json={"value": "example.com"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert bad_url.status_code == 422
+
+        bad_query_url = client.put(
+            "/api/v1/admin/settings/site_url",
+            json={"value": "https://example.com?x=1"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert bad_query_url.status_code == 422
+
+        good_url = client.put(
+            "/api/v1/admin/settings/site_url",
+            json={"value": "https://console.example.com"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert good_url.status_code == 200
+
+        # 非法 smtp_from 应在保存时拒绝，合法地址或清空允许保存。
+        bad_from = client.put(
+            "/api/v1/admin/settings/smtp_from",
+            json={"value": "not-an-email"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert bad_from.status_code == 422
+
+        good_from = client.put(
+            "/api/v1/admin/settings/smtp_from",
+            json={"value": "noreply@example.com"},
+            headers={**headers, "If-Match": "0"},
+        )
+        assert good_from.status_code == 200

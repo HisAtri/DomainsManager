@@ -193,7 +193,29 @@ def valid_setting_value(definition, value: object) -> bool:
             and len(item["url"]) <= 2048
             for item in value
         )
-    return isinstance(value, str)
+    if not isinstance(value, str):
+        return False
+    if definition.key == "site_url" and value.strip():
+        from domainsmanager_api.email_verification import validate_site_url
+
+        try:
+            validate_site_url(value)
+        except ValueError:
+            return False
+    if definition.key == "smtp_from" and value.strip():
+        candidate = value.strip()
+        if any(ch in candidate for ch in ("\r", "\n", " ", "\t")):
+            return False
+        local, sep, domain = candidate.partition("@")
+        if (
+            not sep
+            or not local
+            or "." not in domain
+            or domain.startswith(".")
+            or domain.endswith(".")
+        ):
+            return False
+    return True
 
 
 async def valid_runtime_setting_combination(

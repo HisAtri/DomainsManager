@@ -88,7 +88,6 @@ function FooterLinksEditor({ value, onChange }: { value: FooterLink[]; onChange:
 function SettingEditor({ setting, value, onChange }: { setting: GlobalSetting; value: unknown; onChange: (value: unknown) => void }) {
   if (setting.kind === "boolean") return <Switch.Root className="switch" checked={Boolean(value)} onCheckedChange={onChange}><Switch.Thumb className="switch-thumb" /></Switch.Root>;
   if (setting.kind === "choice") return <SelectMenu aria-label={setting.label} value={String(value ?? "")} onChange={onChange} options={(setting.choices ?? []).map((choice) => ({ value: choice, label: choiceLabel(setting.key, choice) }))} />;
-  if (setting.key === "smtp_encryption") return <SelectMenu aria-label={setting.label} value={String(value ?? "none")} onChange={onChange} options={SMTP_ENCRYPTION_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />;
   if (setting.editor === "links") return <FooterLinksEditor value={(value as FooterLink[]) || []} onChange={onChange} />;
   if (setting.editor === "textarea" || setting.editor === "code" || setting.key === "email_domain_allowlist") return <div className="stacked-editor"><textarea aria-label={setting.label} className={setting.editor === "code" ? "code-editor" : undefined} value={String(value ?? "")} placeholder={setting.placeholder ?? (setting.key === "email_domain_allowlist" ? "@gmail.com" : undefined)} onChange={(event) => onChange(event.target.value)} /></div>;
   return <div className="stacked-editor">{setting.unit ? <label className="setting-input-with-unit"><input aria-label={setting.label} type={setting.kind === "integer" || setting.kind === "number" ? "number" : "text"} step={setting.kind === "number" ? "0.1" : "1"} min={setting.minimum ?? undefined} max={setting.maximum ?? undefined} value={String(value ?? "")} placeholder={setting.key === "webhook_proxy_url" ? "http://proxy.example:8080" : setting.placeholder ?? undefined} onChange={(event) => onChange(event.target.value)} /><small className="setting-unit">{setting.unit}</small></label> : <input aria-label={setting.label} type={setting.kind === "integer" || setting.kind === "number" ? "number" : "text"} step={setting.kind === "number" ? "0.1" : "1"} min={setting.minimum ?? undefined} max={setting.maximum ?? undefined} value={String(value ?? "")} placeholder={setting.key === "webhook_proxy_url" ? "http://proxy.example:8080" : setting.placeholder ?? undefined} onChange={(event) => onChange(event.target.value)} />}{setting.editor === "asset" && String(value ?? "") && <img className="asset-preview" src={assetSource(String(value))} alt={`${setting.label} 预览`} />}</div>;
@@ -99,6 +98,7 @@ function choiceLabel(key: string, value: string) {
     anti_bot_mode: { disabled: "关闭", image_captcha: "图形验证码", turnstile: "Turnstile" },
     pow_mode: { disabled: "关闭", pbkdf2_sha256: "PBKDF2/SHA-256" },
     pow_difficulty: { easy: "简单", medium: "中等", hard: "困难" },
+    smtp_encryption: { none: "无加密", starttls: "STARTTLS", ssl_tls: "SSL/TLS" },
   };
   return labels[key]?.[value] ?? value;
 }
