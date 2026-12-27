@@ -730,3 +730,24 @@ async def test_unexpected_initial_refresh_error_schedules_next_check_and_soft_de
         assert zombie_rows == []
     finally:
         await engine.dispose()
+
+
+def test_lifespan_rejects_multi_worker_without_auth_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    app = create_app(
+        Settings(
+            _env_file=None,
+            database_type="sqlite",
+            database_path=str(tmp_path / "multi-worker-secrets.db"),
+            rate_limit_backend="redis",
+            rate_limit_redis_url="redis://127.0.0.1:6379/0",
+            migrate_on_startup=False,
+        )
+    )
+    with (
+        pytest.raises(RuntimeError, match="DOMAINSMANAGER_JWT_SECRET_KEY"),
+        TestClient(app),
+    ):
+        pass

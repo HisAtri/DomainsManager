@@ -45,7 +45,17 @@ def create_app(
             configured_workers = int(raw_workers) if raw_workers else 1
         except ValueError:
             configured_workers = 1
-        # 即使绕过 cli.py 直接通过 uvicorn --workers 启动，也阻止多 Worker 使用内存限流后端。
+        # 即使绕过 cli.py 直接通过 uvicorn --workers 启动，也阻止多 Worker 缺失认证密钥或使用内存限流后端。
+        if configured_workers > 1 and (
+            effective_settings.jwt_secret_key is None
+            or not effective_settings.jwt_secret_key.get_secret_value()
+            or effective_settings.refresh_token_pepper is None
+            or not effective_settings.refresh_token_pepper.get_secret_value()
+        ):
+            raise RuntimeError(
+                "DOMAINSMANAGER_JWT_SECRET_KEY and DOMAINSMANAGER_REFRESH_TOKEN_PEPPER "
+                "must be configured when running multiple API workers."
+            )
         if configured_workers > 1 and effective_settings.rate_limit_backend == "memory":
             raise RuntimeError(
                 "DOMAINSMANAGER_RATE_LIMIT_BACKEND=redis must be configured "

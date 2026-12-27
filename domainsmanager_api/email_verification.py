@@ -103,10 +103,11 @@ async def begin(
             expires_at=now + TOKEN_TTL,
         )
     )
+    # 仅记录 pending_email，不提前清空原已验证邮箱的 email_verified_at，待新邮箱确认后再替换。
     await session.execute(
         update(AppUser)
         .where(AppUser.id == user_id)
-        .values(pending_email=email, email_verified_at=None, updated_at=now)
+        .values(pending_email=email, updated_at=now)
     )
     await session.commit()
     return f"{site_url}/email/verify#token={effective_token}"
@@ -117,10 +118,11 @@ async def record_pending_email(
 ) -> None:
     """仅记录待验证邮箱而不创建挑战记录，供注册时发信失败后引导用户随时重发。"""
     now = datetime.now(UTC)
+    # 仅记录 pending_email，不提前清空原已验证邮箱的 email_verified_at，待新邮箱确认后再替换。
     await session.execute(
         update(AppUser)
         .where(AppUser.id == user_id)
-        .values(pending_email=email, email_verified_at=None, updated_at=now)
+        .values(pending_email=email, updated_at=now)
     )
     await session.commit()
 

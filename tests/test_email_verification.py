@@ -321,3 +321,123 @@ async def test_register_validates_email_before_creating_account_and_defers_verif
         assert user["pending_email"] == "alice@gmail.com"
         assert len(sent) == 1
         assert sent[0][0] == "alice@gmail.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_email_change_preserves_verified_state_clears_pending_and_enforces_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    import domainsmanager_api.api.auth as auth_api
+    from domainsmanager_api.main import create_app
+    from domainsmanager_api.settings import Settings
+    from tests.database import seed_global_settings
+
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(recipient: str, link: str, _sessions) -> None:
+        sent.append((recipient, link))
+
+    monkeypatch.setattr(auth_api, "send_verification_email", fake_send)
+
+    database = tmp_path / "email-state.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(
+        db_config,
+        site_url="https://console.example.test",
+        registration_enabled=True,
+        email_verification_enabled=False,
+        email_domain_allowlist="@gmail.com",
+    )
+    client = TestClient(
+        create_app(
+            Settings(
+                _env_file=None,
+                database_type="sqlite",
+                database_path=str(database),
+                jwt_secret_key="x",
+                refresh_token_pepper="y",
+                bootstrap_admin_username="email-admin",
+                bootstrap_admin_password="Password123!",
+            )
+        )
+    )
+    with client:
+        # 关闭邮箱验证时，白名单依然应对注册邮箱生效。
+        blocked_reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "blocked-user",
+                "password": "Password123!",
+                "email": "u@blocked.org",
+            },
+        )
+        assert blocked_reg.status_code == 422
+        assert blocked_reg.json()["code"] == "email_domain_not_allowed"
+
+        ok_reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "valid-user",
+                "password": "Password123!",
+                "email": "first@gmail.com",
+            },
+        )
+        assert ok_reg.status_code == 201
+        user_headers = {
+            "Authorization": f"Bearer {ok_reg.json()['tokens']['access_token']}"
+        }
+        admin_login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "email-admin", "password": "Password123!"},
+        )
+        admin_headers = {
+            "Authorization": f"Bearer {admin_login.json()['tokens']['access_token']}"
+        }
+
+        # 开启邮箱验证并先确认初始邮箱
+        toggle = client.put(
+            "/api/v1/admin/settings/email_verification_enabled",
+            json={"value": True},
+            headers={**admin_headers, "If-Match": "1"},
+        )
+        assert toggle.status_code == 200
+        req1 = client.patch(
+            "/api/v1/auth/me",
+            json={"email": "verified@gmail.com"},
+            headers=user_headers,
+        )
+        assert req1.status_code == 200
+        token1 = sent[-1][1].split("#token=", 1)[1]
+        confirmed = client.post(
+            "/api/v1/auth/email-verifications/confirm", json={"token": token1}
+        )
+        assert confirmed.status_code == 200
+        me = client.get("/api/v1/auth/me", headers=user_headers)
+        assert me.status_code == 200
+        verified_at = me.json()["email_verified_at"]
+        assert verified_at is not None
+
+        # 申请更换新邮箱时，原已验证邮箱的 email_verified_at 不应被提前清空。
+        req2 = client.patch(
+            "/api/v1/auth/me",
+            json={"email": "next@gmail.com"},
+            headers=user_headers,
+        )
+        assert req2.status_code == 200
+        assert req2.json()["email"] == "verified@gmail.com"
+        assert req2.json()["email_verified_at"] == verified_at
+        assert req2.json()["pending_email"] == "next@gmail.com"
+
+        # 清空邮箱后应同步清除 pending_email。
+        cleared = client.patch(
+            "/api/v1/auth/me",
+            json={"email": None},
+            headers=user_headers,
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["email"] is None
+        assert cleared.json()["pending_email"] is None

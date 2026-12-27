@@ -739,10 +739,12 @@ async def update_user(
     if user is None:
         not_found()
     now = datetime.now(UTC)
-    user.email, user.updated_at = (
-        (str(body.email) if body.email is not None else None),
-        now,
-    )
+    next_email = str(body.email) if body.email is not None else None
+    if next_email != user.email:
+        user.email = next_email
+        user.email_verified_at = None
+    user.pending_email = None
+    user.updated_at = now
     session.add(
         SecurityAuditEvent(
             id=uuid4(),

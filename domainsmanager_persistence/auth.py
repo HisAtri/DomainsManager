@@ -129,9 +129,11 @@ class SqlAlchemyUserRepository:
         email_verified_at: datetime | None,
         updated_at: datetime,
     ) -> None:
+        # 直接变更或清空邮箱时同步清除遗留的 pending_email，防止旧验证链接后续覆盖新邮箱。
         await self._update_user(
             user_id,
             email=email,
+            pending_email=None,
             email_verified_at=email_verified_at,
             updated_at=updated_at,
         )

@@ -196,9 +196,12 @@ async def register(
     )
     config = await setting_values(anti_bot_session, request.app.state.settings)
     verification_enabled = bool(config["email_verification_enabled"])
+    # 只要管理员配置了邮箱域名白名单，无论是否开启邮箱验证，注册时提交邮箱均须满足白名单约束。
+    if body.email is not None:
+        validate_allowlist(str(body.email), str(config["email_domain_allowlist"]))
     site_url: str | None = None
     if verification_enabled:
-        # 开启邮箱验证时必须在建号之前完成必填、白名单与站点地址校验，防止绕过验证提前落库建号。
+        # 开启邮箱验证时必须在建号之前完成必填与站点地址校验，防止绕过验证提前落库建号。
         if body.email is None:
             raise HTTPException(
                 status_code=422,
@@ -207,7 +210,6 @@ async def register(
                     "message": "email is required when verification is enabled",
                 },
             )
-        validate_allowlist(str(body.email), str(config["email_domain_allowlist"]))
         try:
             site_url = validate_site_url(str(config["site_url"]))
         except ValueError as error:
@@ -397,8 +399,9 @@ async def update_me(
             detail={"code": "validation_error", "message": "email is required"},
         )
     config = await setting_values(session, settings)
-    if bool(config["email_verification_enabled"]) and request.email is not None:
+    if request.email is not None:
         validate_allowlist(str(request.email), str(config["email_domain_allowlist"]))
+    if bool(config["email_verification_enabled"]) and request.email is not None:
         try:
             site_url = validate_site_url(str(config["site_url"]))
             token, link = prepare_email_verification(site_url)
