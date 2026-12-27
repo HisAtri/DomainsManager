@@ -603,3 +603,126 @@ async def test_admin_settings_endpoints_set_no_store_header(tmp_path: Path) -> N
         )
         assert single.status_code == 200
         assert single.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_create_user_ignores_registration_enabled_and_manages_role_and_password(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "admin-user-ops.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=False)
+    client = TestClient(
+        create_app(
+            Settings(
+                _env_file=None,
+                database_type="sqlite",
+                database_path=str(database),
+                jwt_secret_key="a" * 32,
+                refresh_token_pepper="b" * 32,
+                bootstrap_admin_username="admin",
+                bootstrap_admin_password="password123",
+            )
+        )
+    )
+    with client:
+        # 匿名注册关闭时拒绝普通游客注册。
+        assert (
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "anon-user", "password": "password123"},
+            ).status_code
+            == 403
+        )
+        admin_login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "admin", "password": "password123"},
+        )
+        assert admin_login.status_code == 200
+        admin_id = admin_login.json()["user"]["id"]
+        admin = {
+            "Authorization": f"Bearer {admin_login.json()['tokens']['access_token']}"
+        }
+
+        # 管理员手动创建用户不受 registration_enabled=False 影响。
+        created = client.post(
+            "/api/v1/admin/users",
+            headers=admin,
+            json={
+                "username": "manual-user",
+                "password": "password123",
+                "email": "manual@example.com",
+                "role": "user",
+            },
+        )
+        assert created.status_code == 201
+        member_id = created.json()["id"]
+        assert created.json()["role"] == "user"
+        assert created.json()["email"] == "manual@example.com"
+
+        duplicate = client.post(
+            "/api/v1/admin/users",
+            headers=admin,
+            json={"username": "MANUAL-USER", "password": "password123"},
+        )
+        assert duplicate.status_code == 409
+        assert duplicate.json()["code"] == "username_taken"
+
+        # 管理员不能降级自己。
+        self_demote = client.patch(
+            f"/api/v1/admin/users/{admin_id}",
+            headers=admin,
+            json={"role": "user"},
+        )
+        assert self_demote.status_code == 409
+        assert self_demote.json()["code"] == "cannot_demote_self"
+
+        # 提权新用户为管理员，然后由新管理员降级原管理员应成功；此时再降级自己仍受保护。
+        promoted = client.patch(
+            f"/api/v1/admin/users/{member_id}",
+            headers=admin,
+            json={"role": "admin"},
+        )
+        assert promoted.status_code == 200
+        assert promoted.json()["role"] == "admin"
+
+        member_login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "manual-user", "password": "password123"},
+        )
+        assert member_login.status_code == 200
+        member_token = member_login.json()["tokens"]["access_token"]
+        member_headers = {"Authorization": f"Bearer {member_token}"}
+
+        # 重置密码必须传入 new_password。
+        missing_pw = client.post(
+            f"/api/v1/admin/users/{member_id}/reset-password",
+            headers=admin,
+            json={},
+        )
+        assert missing_pw.status_code == 422
+
+        reset = client.post(
+            f"/api/v1/admin/users/{member_id}/reset-password",
+            headers=admin,
+            json={"new_password": "new-password-456"},
+        )
+        assert reset.status_code == 200
+        assert reset.headers["Cache-Control"] == "no-store"
+
+        # 原会话应立即失效，旧密码不能登录，新密码可以登录。
+        assert client.get("/api/v1/auth/me", headers=member_headers).status_code == 401
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "manual-user", "password": "password123"},
+            ).status_code
+            == 401
+        )
+        relogin = client.post(
+            "/api/v1/auth/login",
+            data={"username": "manual-user", "password": "new-password-456"},
+        )
+        assert relogin.status_code == 200

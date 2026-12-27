@@ -39,8 +39,20 @@ class AdminUserPageResponse(StrictModel):
     summary: AdminUserSummaryResponse
 
 
+class AdminCreateUserRequest(StrictModel):
+    username: str = Field(min_length=3, max_length=128)
+    password: str = Field(min_length=6, max_length=256)
+    email: EmailStr | None = None
+    role: Literal["user", "admin"] = "user"
+
+
 class AdminUpdateUserRequest(StrictModel):
     email: EmailStr | None = None
+    role: Literal["user", "admin"] | None = None
+
+
+class AdminResetPasswordRequest(StrictModel):
+    new_password: str = Field(min_length=6, max_length=256)
 
 
 class BanUserRequest(StrictModel):

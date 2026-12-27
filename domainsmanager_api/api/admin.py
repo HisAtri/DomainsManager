@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -36,6 +37,8 @@ from domainsmanager_api.notifier import send_test_email
 from domainsmanager_api.operations import collect_operational_metrics
 from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.schemas.admin import (
+    AdminCreateUserRequest,
+    AdminResetPasswordRequest,
     AdminSessionPageResponse,
     AdminSessionResponse,
     AdminUpdateUserRequest,
@@ -79,6 +82,13 @@ from domainsmanager_api.schemas.tasks import (
     TaskResultResponse,
 )
 from domainsmanager_application.domains import DomainError
+from domainsmanager_application.security import (
+    InvalidPasswordError,
+    InvalidUsernameError,
+    PasswordService,
+    normalize_username,
+    validate_password,
+)
 from domainsmanager_application.tasks import (
     IdempotencyConflictError,
     TaskError,
@@ -836,6 +846,82 @@ async def list_users(
     )
 
 
+@router.post(
+    "/users",
+    response_model=AdminUserResponse,
+    status_code=201,
+    operation_id="createUserAsAdmin",
+)
+async def create_user(
+    body: AdminCreateUserRequest,
+    admin: AdminUserDependency,
+    context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AdminUserResponse:
+    """管理员手动创建用户，不受公开注册开关 registration_enabled 限制。"""
+    try:
+        display_username, normalized = normalize_username(body.username)
+        validate_password(body.password)
+    except (InvalidUsernameError, InvalidPasswordError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": str(error)},
+        ) from error
+    existing = await session.scalar(
+        select(AppUser.id).where(AppUser.username_normalized == normalized)
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "username_taken", "message": "username is already in use"},
+        )
+    password_hash = await asyncio.to_thread(PasswordService().hash, body.password)
+    now = datetime.now(UTC)
+    user_id = uuid4()
+    email = str(body.email) if body.email is not None else None
+    user = AppUser(
+        id=user_id,
+        username=display_username,
+        username_normalized=normalized,
+        password_hash=password_hash,
+        email=email,
+        pending_email=None,
+        email_verified_at=None,
+        role=body.role,
+        preferences={},
+        is_active=True,
+        banned_at=None,
+        password_changed_at=now,
+        last_login_at=None,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(user)
+    session.add(
+        SecurityAuditEvent(
+            id=uuid4(),
+            actor_user_id=admin.user.id,
+            event_type="admin.user_created",
+            target_type="user",
+            target_id=user_id,
+            request_id=context.request_id,
+            event_metadata={"role": body.role},
+            occurred_at=now,
+        )
+    )
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "username_taken", "message": "username is already in use"},
+        ) from error
+    row = await user_with_count(session, user_id)
+    assert row is not None
+    return user_response(*row)
+
+
 @router.get(
     "/users/{user_id}", response_model=AdminUserResponse, operation_id="getUserAsAdmin"
 )
@@ -862,20 +948,65 @@ async def update_user(
     context: AuthContextDependency,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> AdminUserResponse:
-    if "email" not in body.model_fields_set:
+    has_email = "email" in body.model_fields_set
+    has_role = "role" in body.model_fields_set
+    if not has_email and not has_role:
         raise HTTPException(
             status_code=422,
-            detail={"code": "validation_error", "message": "email is required"},
+            detail={"code": "validation_error", "message": "email or role is required"},
+        )
+    if has_role and body.role is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": "role cannot be null"},
         )
     user = await session.get(AppUser, user_id)
     if user is None:
         not_found()
     now = datetime.now(UTC)
-    next_email = str(body.email) if body.email is not None else None
-    if next_email != user.email:
-        user.email = next_email
-        user.email_verified_at = None
-    user.pending_email = None
+    metadata: dict[str, object] = {}
+    if has_role and body.role is not None and body.role != user.role:
+        if user.id == admin.user.id and body.role != "admin":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "cannot_demote_self",
+                    "message": "administrators cannot demote themselves",
+                },
+            )
+        if (
+            user.role == "admin"
+            and body.role != "admin"
+            and user.is_active
+            and user.banned_at is None
+        ):
+            active_admins = await session.scalar(
+                select(func.count())
+                .select_from(AppUser)
+                .where(
+                    AppUser.role == "admin",
+                    AppUser.is_active.is_(True),
+                    AppUser.banned_at.is_(None),
+                )
+            )
+            if (active_admins or 0) <= 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "last_admin_required",
+                        "message": "cannot demote the last active administrator",
+                    },
+                )
+        metadata["old_role"] = user.role
+        metadata["new_role"] = body.role
+        user.role = body.role
+    if has_email:
+        next_email = str(body.email) if body.email is not None else None
+        if next_email != user.email:
+            user.email = next_email
+            user.email_verified_at = None
+            metadata["email_changed"] = True
+        user.pending_email = None
     user.updated_at = now
     session.add(
         SecurityAuditEvent(
@@ -885,10 +1016,76 @@ async def update_user(
             target_type="user",
             target_id=user.id,
             request_id=context.request_id,
+            event_metadata=metadata,
             occurred_at=now,
         )
     )
     await session.commit()
+    row = await user_with_count(session, user_id)
+    assert row is not None
+    return user_response(*row)
+
+
+@router.post(
+    "/users/{user_id}/reset-password",
+    response_model=AdminUserResponse,
+    operation_id="resetUserPasswordAsAdmin",
+)
+async def reset_user_password(
+    user_id: UUID,
+    body: AdminResetPasswordRequest,
+    response: Response,
+    admin: AdminUserDependency,
+    context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AdminUserResponse:
+    """管理员强制重置指定用户密码，并立即吊销该用户所有既有会话与刷新令牌。"""
+    try:
+        validate_password(body.new_password)
+    except InvalidPasswordError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "validation_error", "message": str(error)},
+        ) from error
+    user = await session.get(AppUser, user_id)
+    if user is None:
+        not_found()
+    now = datetime.now(UTC)
+    user.password_hash = await asyncio.to_thread(
+        PasswordService().hash, body.new_password
+    )
+    user.password_changed_at = now
+    user.updated_at = now
+    session_ids = select(AuthSession.id).where(AuthSession.user_id == user_id)
+    await session.execute(
+        update(AuthSession)
+        .where(
+            AuthSession.user_id == user_id,
+            AuthSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=now, revoke_reason="admin_password_reset")
+    )
+    await session.execute(
+        update(AuthRefreshToken)
+        .where(
+            AuthRefreshToken.session_id.in_(session_ids),
+            AuthRefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    session.add(
+        SecurityAuditEvent(
+            id=uuid4(),
+            actor_user_id=admin.user.id,
+            event_type="admin.user_password_reset",
+            target_type="user",
+            target_id=user.id,
+            request_id=context.request_id,
+            occurred_at=now,
+        )
+    )
+    await session.commit()
+    response.headers["Cache-Control"] = "no-store"
     row = await user_with_count(session, user_id)
     assert row is not None
     return user_response(*row)
