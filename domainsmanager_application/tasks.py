@@ -363,6 +363,7 @@ class RefreshTaskService:
                     "unexpected_response",
                     str(unexpected_error) or "unexpected lookup error",
                     retry_at=retry_at,
+                    next_check_at=completed + self._policy.successful_check_interval,
                 )
                 if check is not None:
                     await uow.commit()

@@ -16,6 +16,7 @@ from domainsmanager_persistence.db import (
     run_migrations,
 )
 from domainsmanager_persistence.models import (
+    AppUser,
     DomainCheck,
     DomainRefreshTask,
     ManagedDomain,
@@ -357,5 +358,99 @@ async def test_scheduler_enqueues_expiration_warnings_independent_of_refresh_int
         assert rows[0].managed_domain_id == domain_id
         assert rows[0].payload["data"]["domain"] == "expiring-soon.example"
         assert rows[0].payload["data"]["days_before"] == 3
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_expiration_warning_dedup_chunks_large_candidate_sets_on_sqlite(
+    tmp_path: Path,
+) -> None:
+    database = sqlite_database(tmp_path / "scheduler-large-warnings.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    sessions = create_session_factory(engine)
+    factory = SqlAlchemyUnitOfWorkFactory(sessions)
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    user_id = uuid4()
+    rule_id = uuid4()
+    try:
+        async with sessions() as session, session.begin():
+            session.add(
+                AppUser(
+                    id=user_id,
+                    username="bulk-warn",
+                    username_normalized="bulk-warn",
+                    password_hash="hash",
+                    email="bulk@example.test",
+                    email_verified_at=now,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(
+                NotificationRule(
+                    id=rule_id,
+                    user_id=user_id,
+                    managed_domain_id=None,
+                    event_type="domain.expiration_warning",
+                    days_before=7,
+                    channel="email",
+                    channel_config={},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            # 构造超过 SQLite 单次 IN 变量上限（999）的 1050 个候选域名，验证分片查询不会触发 OperationalError。
+            first_domain_ids: list = []
+            for index in range(1050):
+                domain_id = uuid4()
+                name = f"bulk-{index}.example"
+                session.add(
+                    ManagedDomain(
+                        id=domain_id,
+                        user_id=user_id,
+                        name_ascii=name,
+                        name_unicode=name,
+                        registrable_domain=name,
+                        public_suffix="example",
+                        tld="example",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=True,
+                        registrar_expires_at=now + timedelta(days=2),
+                        expiration_status="active",
+                        next_check_at=now + timedelta(days=5),
+                        version=1,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                if index < 10:
+                    first_domain_ids.append(domain_id)
+            await session.flush()
+            for domain_id in first_domain_ids:
+                session.add(
+                    DomainCheck(
+                        id=uuid4(),
+                        managed_domain_id=domain_id,
+                        checked_at=now - timedelta(days=1),
+                        duration_ms=20,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=now - timedelta(days=1),
+                    )
+                )
+
+        async with factory() as uow:
+            enqueued = await uow.tasks.enqueue_due_expiration_warnings(now, limit=5)
+            await uow.commit()
+        assert enqueued == 5
     finally:
         await engine.dispose()

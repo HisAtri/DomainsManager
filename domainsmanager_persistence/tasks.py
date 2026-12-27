@@ -494,9 +494,13 @@ class SqlAlchemyTaskRepository:
         task.lease_until = None
         task.updated_at = at
         await self._session.flush()
-        if check.changed_fields:
-            await self._queue_notifications(task, check, "domain.status_changed", at)
-        await self._queue_expiration_notifications(task, check, at)
+        # 域名若在任务运行期间被软删除，则不再为其生成新的 Outbox 通知，避免产生僵尸待发记录。
+        if domain is not None and domain.deleted_at is None:
+            if check.changed_fields:
+                await self._queue_notifications(
+                    task, check, "domain.status_changed", at
+                )
+            await self._queue_expiration_notifications(task, check, at)
         return self._check_record(check)
 
     async def complete_if_fresh(
@@ -622,7 +626,8 @@ class SqlAlchemyTaskRepository:
         task.lease_until = None
         task.updated_at = at
         await self._session.flush()
-        await self._queue_notifications(task, check, "domain.query_failed", at)
+        if domain is not None and domain.deleted_at is None:
+            await self._queue_notifications(task, check, "domain.query_failed", at)
         return self._check_record(check)
 
     async def defer_rate_limited(
@@ -823,20 +828,30 @@ class SqlAlchemyTaskRepository:
         if not candidates:
             return 0
 
-        existing_keys = set(
-            (
-                await self._session.execute(
-                    select(NotificationOutbox.deduplication_key).where(
-                        NotificationOutbox.deduplication_key.in_(
-                            {item[3] for item in candidates}
+        # 按批查询已有去重键并在攒满 limit 后提前停止，避免单次大 IN 查询触发 SQLite 绑定变量上限。
+        pending: list[tuple[NotificationRule, ManagedDomain, datetime, str]] = []
+        chunk_size = 500
+        for start in range(0, len(candidates), chunk_size):
+            batch = candidates[start : start + chunk_size]
+            batch_keys = {item[3] for item in batch}
+            existing_keys = set(
+                (
+                    await self._session.execute(
+                        select(NotificationOutbox.deduplication_key).where(
+                            NotificationOutbox.deduplication_key.in_(batch_keys)
                         )
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
-        pending = [item for item in candidates if item[3] not in existing_keys][:limit]
+            for item in batch:
+                if item[3] not in existing_keys:
+                    pending.append(item)
+                    if len(pending) >= limit:
+                        break
+            if len(pending) >= limit:
+                break
         if not pending:
             return 0
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import smtplib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -548,5 +549,184 @@ async def test_outbox_fencing_and_smtp_error_classification(
             )
         assert err.value.outcome == "auth_error"
         assert err.value.retryable is False
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_unexpected_initial_refresh_error_schedules_next_check_and_soft_deleted_domain_skips_outbox(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_application.tasks import TaskExecutionPolicy
+    from domainsmanager_persistence.models import (
+        AppUser,
+        DomainRefreshTask,
+        ManagedDomain,
+        NotificationOutbox,
+        NotificationRule,
+    )
+
+    db_config = sqlite_database(tmp_path / "refresh-hardening.db")
+    await run_migrations(db_config)
+    engine = create_engine(db_config)
+    sessions = create_session_factory(engine)
+    factory = SqlAlchemyUnitOfWorkFactory(sessions)
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    user_id = uuid4()
+    unexpected_domain_id = uuid4()
+    deleted_domain_id = uuid4()
+    rule_id = uuid4()
+    try:
+        async with sessions() as session, session.begin():
+            session.add(
+                AppUser(
+                    id=user_id,
+                    username="hardening-user",
+                    username_normalized="hardening-user",
+                    password_hash="hash",
+                    email="hardening@example.test",
+                    email_verified_at=now,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(
+                ManagedDomain(
+                    id=unexpected_domain_id,
+                    user_id=user_id,
+                    name_ascii="unexpected-fail.example",
+                    name_unicode="unexpected-fail.example",
+                    registrable_domain="unexpected-fail.example",
+                    public_suffix="example",
+                    tld="example",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    next_check_at=None,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(
+                ManagedDomain(
+                    id=deleted_domain_id,
+                    user_id=user_id,
+                    name_ascii="inflight-delete.example",
+                    name_unicode="inflight-delete.example",
+                    registrable_domain="inflight-delete.example",
+                    public_suffix="example",
+                    tld="example",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    next_check_at=None,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(
+                NotificationRule(
+                    id=rule_id,
+                    user_id=user_id,
+                    managed_domain_id=None,
+                    event_type="domain.query_failed",
+                    channel="email",
+                    channel_config={},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await session.flush()
+            session.add(
+                DomainRefreshTask(
+                    id=uuid4(),
+                    user_id=user_id,
+                    managed_domain_id=unexpected_domain_id,
+                    origin="manual",
+                    status="queued",
+                    force_refresh=False,
+                    attempt_count=0,
+                    max_attempts=1,
+                    available_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        class FailingLookup:
+            async def lookup(self, _domains: list[str], *, options: object = None):
+                del options
+                raise RuntimeError("unexpected crash")
+
+        service = RefreshTaskService(
+            unit_of_work=factory,
+            lookup=FailingLookup(),  # type: ignore[arg-type]
+            clock=lambda: now,
+            policy=TaskExecutionPolicy(successful_check_interval=timedelta(days=7)),
+        )
+        assert await service.run_once("worker-1") is True
+
+        async with sessions() as session:
+            domain = await session.get(ManagedDomain, unexpected_domain_id)
+            assert domain is not None
+            assert domain.next_check_at is not None
+
+        # 模拟任务运行期间域名被软删除后，complete_failure 不应写入僵尸 pending 通知。
+        inflight_task_id = uuid4()
+        lease_token = uuid4()
+        async with sessions() as session, session.begin():
+            session.add(
+                DomainRefreshTask(
+                    id=inflight_task_id,
+                    user_id=user_id,
+                    managed_domain_id=deleted_domain_id,
+                    origin="manual",
+                    status="running",
+                    force_refresh=False,
+                    attempt_count=1,
+                    max_attempts=1,
+                    available_at=now,
+                    lease_token=lease_token,
+                    lease_owner="worker-1",
+                    lease_until=now + timedelta(minutes=5),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            deleted_domain = await session.get(ManagedDomain, deleted_domain_id)
+            assert deleted_domain is not None
+            deleted_domain.deleted_at = now
+
+        async with factory() as uow:
+            await uow.tasks.complete_failure(
+                inflight_task_id,
+                lease_token,
+                now,
+                15,
+                "unexpected_response",
+                "boom",
+            )
+            await uow.commit()
+
+        async with sessions() as session:
+            zombie_rows = (
+                (
+                    await session.execute(
+                        select(NotificationOutbox).where(
+                            NotificationOutbox.managed_domain_id == deleted_domain_id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert zombie_rows == []
     finally:
         await engine.dispose()
