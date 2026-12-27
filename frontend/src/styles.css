@@ -50,9 +50,9 @@ button, input { font: inherit; } button { border: 0; cursor: pointer; } button:d
 .setting-input-wrap { min-width: 0; }
 .setting-input-wrap input { width: 100%; }
 .setting-input-wrap small { display: block; margin-top: 4px; color: var(--dm-muted-2); font-size: 11px; }
-.setting-input-with-unit { position: relative; display: block; }
+.setting-input-with-unit { position: relative; display: flex; align-items: center; }
 .setting-input-with-unit input { padding-right: 42px; }
-.setting-unit { position: absolute; top: 11px; right: 10px; margin: 0 !important; color: var(--dm-muted-2); font-size: 12px; font-weight: 400; }
+.setting-unit { position: absolute; top: 50%; right: 10px; margin: 0 !important; color: var(--dm-muted-2); font-size: 12px; font-weight: 400; pointer-events: none; transform: translateY(-50%); }
 .admin-settings-actions { display: flex; align-items: center; gap: 9px; }
 
 /* Notifications */
@@ -79,6 +79,10 @@ button, input { font: inherit; } button { border: 0; cursor: pointer; } button:d
 .dialog-target-user b { overflow: hidden; color: var(--dm-text-soft); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .dialog-target-user span { overflow: hidden; color: var(--dm-muted-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .ban-user-dialog .field-label textarea { min-height: 104px; padding: 10px 11px; line-height: 1.5; resize: vertical; }
+/* 弹窗表单统一用纵向网格控制间距，避免字段标题紧贴上方说明或前一个输入框 */
+.dialog-form { display: grid; gap: 16px; margin-top: 20px; }
+.dialog-form .form-error { margin: 0; }
+.dialog-form .dialog-actions { margin-top: 8px; }
 .field-meta { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--dm-muted-2); font-size: 11px; }
 .dialog-error { margin-top: 14px; padding: 9px 11px; border: 1px solid var(--dm-error-border); border-radius: 7px; color: var(--dm-danger); background: var(--dm-danger-bg); font-size: 12px; line-height: 1.45; }
 .danger-primary { background: var(--dm-danger); }
@@ -685,9 +689,9 @@ tbody tr:hover { background: var(--dm-soft); }
 .picasso-setting-editor .stacked-editor { display: grid; gap: 8px; }
 .picasso-setting-editor input, .picasso-setting-editor textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--dm-border-strong); border-radius: 8px; color: var(--dm-text); background: var(--dm-raised); outline: none; font-size: 14px; line-height: 20px; }
 .picasso-setting-editor input { padding: 8px 12px; }
-.picasso-setting-editor .setting-input-with-unit { position: relative; display: block; }
+.picasso-setting-editor .setting-input-with-unit { position: relative; display: flex; align-items: center; }
 .picasso-setting-editor .setting-input-with-unit input { padding-right: 42px; }
-.picasso-setting-editor .setting-unit { position: absolute; top: 10px; right: 12px; margin: 0; color: var(--dm-muted); font-size: 12px; line-height: 20px; pointer-events: none; }
+.picasso-setting-editor .setting-unit { position: absolute; top: 50%; right: 12px; margin: 0; color: var(--dm-muted); font-size: 12px; line-height: 20px; pointer-events: none; transform: translateY(-50%); }
 .picasso-setting-editor textarea { min-height: 98px; padding: 8px 12px; resize: vertical; }
 .picasso-setting-editor .code-editor { min-height: 98px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 14px; }
 .picasso-setting-editor input:focus, .picasso-setting-editor textarea:focus { border-color: var(--dm-accent); box-shadow: 0 0 0 3px var(--dm-focus); }
@@ -790,9 +794,11 @@ tbody tr:hover { background: var(--dm-soft); }
 .logout-button { display: flex; align-items: center; justify-content: center; gap: 8px; width: calc(100% - 8px); min-height: 38px; margin: 10px 4px 0; border: 1px solid var(--dm-border); border-radius: 8px; color: var(--dm-text); background: transparent; font-size: 13px; font-weight: 600; }
 .logout-button:hover { background: var(--dm-soft); }
 
-.password-field { position: relative; }
-.password-field input { padding-right: 42px; }
-.password-toggle { position: absolute; top: 7px; right: 4px; display: grid; width: 32px; height: 32px; place-items: center; color: var(--dm-muted); background: transparent; }
+/* 将与标签的间距移至外层容器并居中定位，避免 inline-block input 的 margin-top 偏移定位参考框 */
+.password-field { position: relative; display: flex; align-items: center; }
+.auth .password-field, .field-label .password-field { margin-top: 7px; }
+.password-field input { margin-top: 0; padding-right: 42px; }
+.password-toggle { position: absolute; top: 50%; right: 4px; display: grid; width: 32px; height: 32px; place-items: center; color: var(--dm-muted); background: transparent; transform: translateY(-50%); }
 .password-toggle:hover { color: var(--dm-text); }
 .auth-hint { margin: 16px 0 0; color: var(--dm-muted); font-size: 13px; text-align: center; }
 .auth-card { border-radius: 12px; }
