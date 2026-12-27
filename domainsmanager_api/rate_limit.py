@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from hashlib import sha256
 from ipaddress import ip_address
@@ -12,6 +13,11 @@ from fastapi import HTTPException, Request
 
 from domainsmanager_api.runtime_policies import RuntimePolicies
 from domainsmanager_api.settings import Settings
+
+logger = logging.getLogger("domainsmanager.rate_limit")
+_MISSING_IP_WARNING_INTERVAL_SECONDS = 60.0
+_missing_ip_warning_lock = Lock()
+_last_missing_ip_warning_at = float("-inf")
 
 
 class RateLimitConfigurationError(ValueError):
@@ -307,18 +313,33 @@ async def enforce_anonymous_ip_rate_limit(
 ) -> None:
     """在管理员显式开启后，仅依据 X-Real-IP 对匿名入口限流。
 
-    缺失或非法 X-Real-IP 统一落入 missing 桶，防止客户端省略或伪造非法头绕过已开启的限流。
+    故意忽略 X-Forwarded-For；当缺失或非法 X-Real-IP 时放行并输出节流告警，
+    防止反向代理未正确配置请求头转发时将全部匿名流量误聚合到同一桶引发全站 429。
     """
     resources = request.app.state.resources
     await resources.ensure_fresh_policies()
     if not resources.policies.anonymous_ip_rate_limit_enabled:
         return
     real_ip = extract_real_ip(request)
-    bucket = (
-        sha256(real_ip.encode("utf-8")).hexdigest()[:32]
-        if real_ip is not None
-        else "missing"
-    )
+    if real_ip is None:
+        global _last_missing_ip_warning_at
+        now = monotonic()
+        should_warn = False
+        with _missing_ip_warning_lock:
+            if (
+                now - _last_missing_ip_warning_at
+                >= _MISSING_IP_WARNING_INTERVAL_SECONDS
+            ):
+                _last_missing_ip_warning_at = now
+                should_warn = True
+        if should_warn:
+            logger.warning(
+                "Anonymous IP rate limiting is enabled, but request is missing a valid "
+                "X-Real-IP header; bypassing IP limit for scope=%s. Check reverse proxy header forwarding.",
+                scope,
+            )
+        return
+    bucket = sha256(real_ip.encode("utf-8")).hexdigest()[:32]
     await enforce_subject_rate_limit(request, f"{scope}:{bucket}", policy)
 
 

@@ -231,9 +231,15 @@ async def test_unauthenticated_auth_and_anti_bot_endpoints_are_rate_limited(
 async def test_opt_in_x_real_ip_anonymous_rate_limiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """显式开启后仅依据规范化 X-Real-IP 对匿名入口限流，并拦截伪造 Turnstile 请求放大。"""
+    """显式开启后仅依据规范化 X-Real-IP 对匿名入口限流，缺失时放行并节流告警。"""
+    import logging
+
     import httpx
     from altcha import Challenge, Payload, solve_challenge
+
+    import domainsmanager_api.rate_limit as rate_limit_module
+
+    monkeypatch.setattr(rate_limit_module, "_last_missing_ip_warning_at", float("-inf"))
 
     verify_calls = 0
 
@@ -315,24 +321,34 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
         )
         assert verify_calls == 3
 
-        # 缺失 X-Real-IP 时忽略 X-Forwarded-For，统一归入 missing 桶。
-        for index in range(2):
-            assert (
-                client.post(
-                    "/api/v1/auth/register",
-                    json={"username": f"miss-{index}", "password": "123456"},
-                    headers={"X-Forwarded-For": f"203.0.113.{10 + index}"},
-                ).status_code
-                == 422
-            )
-        assert (
-            client.post(
-                "/api/v1/auth/register",
-                json={"username": "miss-2", "password": "123456"},
-                headers={"X-Forwarded-For": "203.0.113.99"},
-            ).status_code
-            == 429
-        )
+        # 缺失 X-Real-IP 时不回退 X-Forwarded-For，放行不做限流并输出节流 WARNING 日志。
+        captured: list[logging.LogRecord] = []
+
+        class CaptureHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                captured.append(record)
+
+        handler = CaptureHandler()
+        rl_logger = logging.getLogger("domainsmanager.rate_limit")
+        rl_logger.addHandler(handler)
+        try:
+            for index in range(3):
+                assert (
+                    client.post(
+                        "/api/v1/auth/register",
+                        json={"username": f"miss-{index}", "password": "123456"},
+                        headers={"X-Forwarded-For": f"203.0.113.{10 + index}"},
+                    ).status_code
+                    == 422
+                )
+        finally:
+            rl_logger.removeHandler(handler)
+        missing_warnings = [
+            record
+            for record in captured
+            if record.levelno == logging.WARNING and "X-Real-IP" in record.getMessage()
+        ]
+        assert len(missing_warnings) == 1
 
         # IPv6 地址规范化后共享同一限流桶。
         assert (
