@@ -1571,7 +1571,7 @@ function Domains({ onMessage }: { onMessage: Notify }) {
           )}
           <span className="table-count">{data?.total ?? "—"} 个域名</span>
         </div>
-        {data ? <DomainTable items={data.items} warningDays={warningDays} onSelect={setSelected} /> : <Loading />}
+        {data ? <DomainTable items={data.items} warningDays={warningDays} filtered={hasFilters} onSelect={setSelected} /> : <Loading />}
         {data && data.total > data.page_size && (
           <div className="pagination">
             <button className="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>
@@ -1630,17 +1630,19 @@ function DomainTable({
   items,
   onSelect,
   warningDays = 30,
+  filtered = false,
 }: {
   items: Domain[];
   onSelect?: (domain: Domain) => void;
   warningDays?: number;
+  filtered?: boolean;
 }) {
   if (!items.length) {
     return (
       <EmptyState
         icon={Globe}
-        title="尚未添加域名"
-        description="添加域名后，可在这里查看注册、到期和刷新信息。"
+        title={filtered ? "没有匹配的域名" : "尚未添加域名"}
+        description={filtered ? "请调整搜索或筛选条件后重试。" : "添加域名后，可在这里查看注册、到期和刷新信息。"}
       />
     );
   }
@@ -2325,6 +2327,7 @@ function NotificationsPage({ onMessage }: { onMessage: Notify }) {
   const [tab, setTab] = useState<"rules" | "deliveries">("rules");
   const [rules, setRules] = useState<NotificationRule[] | null>(null);
   const [deliveries, setDeliveries] = useState<NotificationDelivery[] | null>(null);
+  const [deliveriesBusy, setDeliveriesBusy] = useState(false);
   const [domains, setDomains] = useState<Domain[]>([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<NotificationRule | null>(null);
@@ -2335,10 +2338,14 @@ function NotificationsPage({ onMessage }: { onMessage: Notify }) {
     () => api.notificationRules().then(setRules).catch((error) => onMessage(errorText(error), "error")),
     [onMessage],
   );
-  const loadDeliveries = useCallback(
-    () => api.notificationDeliveries(50).then(setDeliveries).catch((error) => onMessage(errorText(error), "error")),
-    [onMessage],
-  );
+  const loadDeliveries = useCallback(() => {
+    setDeliveriesBusy(true);
+    return api
+      .notificationDeliveries(50)
+      .then(setDeliveries)
+      .catch((error) => onMessage(errorText(error), "error"))
+      .finally(() => setDeliveriesBusy(false));
+  }, [onMessage]);
 
   useEffect(() => {
     loadRules();
@@ -2363,8 +2370,8 @@ function NotificationsPage({ onMessage }: { onMessage: Notify }) {
   }, [loadRules, onMessage]);
 
   useEffect(() => {
-    if (tab === "deliveries" && !deliveries) loadDeliveries();
-  }, [tab, deliveries, loadDeliveries]);
+    if (tab === "deliveries") loadDeliveries();
+  }, [tab, loadDeliveries]);
 
   async function changeEnabled(rule: NotificationRule) {
     setActionId(rule.id);
@@ -2431,7 +2438,7 @@ function NotificationsPage({ onMessage }: { onMessage: Notify }) {
           onDelete={removeRule}
         />
       ) : (
-        <NotificationDeliveries deliveries={deliveries} domains={domains} />
+        <NotificationDeliveries deliveries={deliveries} domains={domains} busy={deliveriesBusy} onRefresh={loadDeliveries} />
       )}
       <NotificationRuleDialog
         open={open}
@@ -2547,13 +2554,24 @@ function NotificationRules({
 function NotificationDeliveries({
   deliveries,
   domains,
+  busy,
+  onRefresh,
 }: {
   deliveries: NotificationDelivery[] | null;
   domains: Domain[];
+  busy: boolean;
+  onRefresh: () => void;
 }) {
   const domainNames = new Map(domains.map((domain) => [domain.id, domain.identity.unicode_name]));
   return (
     <section className="panel notification-panel">
+      <div className="list-toolbar">
+        <span className="result-count">{deliveries ? `共 ${deliveries.length} 条记录` : "正在加载发送记录…"}</span>
+        <button type="button" className="secondary" disabled={busy} onClick={onRefresh}>
+          <RefreshCw size={15} className={busy ? "spin" : undefined} />
+          刷新
+        </button>
+      </div>
       {!deliveries ? (
         <Loading />
       ) : !deliveries.length ? (
