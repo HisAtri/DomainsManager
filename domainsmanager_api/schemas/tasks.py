@@ -20,7 +20,7 @@ class TaskErrorResponse(StrictModel):
 
 
 class TaskResultResponse(StrictModel):
-    code: Literal["refreshed", "data_fresh", "failed"]
+    code: Literal["refreshed", "data_fresh", "failed", "domain_deleted"]
     message: str | None
     source_check_id: UUID | None
     fresh_until: datetime | None

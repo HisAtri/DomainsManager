@@ -285,3 +285,42 @@ async def test_admin_settings_allow_business_values_but_reject_invalid_combinati
             headers={**headers, "If-Match": "0"},
         )
         assert invalid_cap.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_soft_deleting_domain_with_queued_task_serializes_domain_deleted(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "task-admin", "password": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
+        created = client.post(
+            "/api/v1/domains",
+            json={"name": "queued-delete.com", "monitor_enabled": True},
+            headers=headers,
+        )
+        assert created.status_code == 201
+        domain_id = created.json()["domain"]["id"]
+        listed_before = client.get("/api/v1/tasks", headers=headers)
+        assert listed_before.status_code == 200
+        task_id = listed_before.json()["items"][0]["id"]
+
+        deleted = client.delete(f"/api/v1/domains/{domain_id}", headers=headers)
+        assert deleted.status_code == 204
+
+        listed_after = client.get("/api/v1/tasks", headers=headers)
+        assert listed_after.status_code == 200
+        assert listed_after.json()["items"][0]["result"]["code"] == "domain_deleted"
+
+        single = client.get(f"/api/v1/tasks/{task_id}", headers=headers)
+        assert single.status_code == 200
+        assert single.json()["result"]["code"] == "domain_deleted"
+
+        admin_single = client.get(f"/api/v1/admin/tasks/{task_id}", headers=headers)
+        assert admin_single.status_code == 200
+        assert admin_single.json()["result"]["code"] == "domain_deleted"

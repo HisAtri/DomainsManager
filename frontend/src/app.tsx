@@ -2071,7 +2071,8 @@ function DomainDetail({
             <span>刷新任务</span>
             <Status status={task.status} />
             {task.error && <small>{checkFailureText(task.error.code)}</small>}
-            {!task.error && task.result?.message && <small className="task-inline-info">{task.result.message}</small>}
+            {!task.error && task.result?.code === "domain_deleted" && <small className="task-inline-info">域名已移除，刷新已取消</small>}
+            {!task.error && task.result?.code !== "domain_deleted" && task.result?.message && <small className="task-inline-info">{task.result.message}</small>}
           </div>
         )}
 
@@ -2926,6 +2927,7 @@ function Tasks() {
   const tasks = data?.items || [];
   const taskResult = (task: Task) => {
     if (task.error) return checkFailureText(task.error.code);
+    if (task.result?.code === "domain_deleted") return "域名已移除，刷新已取消";
     if (task.result?.code === "data_fresh" && task.result.message) return task.result.message;
     if (task.result?.code === "refreshed" || task.check_id) return "已更新域名信息";
     return "—";
