@@ -4,7 +4,7 @@ import { AlertCircle, CheckCircle2, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 
-export type PowOperation = "create_domain" | "refresh_domain";
+export type PowOperation = "captcha" | "register" | "login" | "create_domain" | "refresh_domain";
 export type PowState = "idle" | "solving" | "verified" | "failed";
 
 const TIMEOUT_MS = 90_000;

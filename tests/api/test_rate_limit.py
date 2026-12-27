@@ -233,6 +233,7 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
 ) -> None:
     """显式开启后仅依据规范化 X-Real-IP 对匿名入口限流，并拦截伪造 Turnstile 请求放大。"""
     import httpx
+    from altcha import Challenge, Payload, solve_challenge
 
     verify_calls = 0
 
@@ -250,11 +251,24 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
         expensive_rate_limit_attempts=2,
         anonymous_ip_rate_limit_enabled=True,
         anti_bot_mode="turnstile",
+        pow_difficulty="easy",
         turnstile_site_key="site-key",
         turnstile_secret_key="secret-key",
     )
+
+    def next_pow(operation: str, real_ip: str) -> str:
+        challenge_response = client.get(
+            f"/api/v1/anti-bot/pow?operation={operation}",
+            headers={"X-Real-IP": real_ip},
+        )
+        assert challenge_response.status_code == 200
+        challenge = Challenge.from_dict(challenge_response.json())
+        solution = solve_challenge(challenge)
+        assert solution is not None
+        return Payload(challenge, solution).to_base64()
+
     with client:
-        # 同一 X-Real-IP 下随机更换用户名仍共享桶，且第 3 次在调用 siteverify 前被 429 拦截。
+        # 同一 X-Real-IP 下随机更换用户名仍共享桶，且第 3 次在调用 PoW/siteverify 前被 429 拦截。
         assert (
             client.post(
                 "/api/v1/auth/login",
@@ -262,6 +276,7 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
                 headers={
                     "X-Real-IP": "198.51.100.10",
                     "X-Forwarded-For": "203.0.113.1",
+                    "X-PoW-Payload": next_pow("login", "198.51.100.10"),
                 },
             ).status_code
             == 422
@@ -273,6 +288,7 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
                 headers={
                     "X-Real-IP": "198.51.100.10",
                     "X-Forwarded-For": "203.0.113.2",
+                    "X-PoW-Payload": next_pow("login", "198.51.100.10"),
                 },
             ).status_code
             == 422
@@ -290,7 +306,10 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
             client.post(
                 "/api/v1/auth/login",
                 data={"username": "u4", "password": "wrong", "turnstile_token": "t4"},
-                headers={"X-Real-IP": "198.51.100.11"},
+                headers={
+                    "X-Real-IP": "198.51.100.11",
+                    "X-PoW-Payload": next_pow("login", "198.51.100.11"),
+                },
             ).status_code
             == 422
         )

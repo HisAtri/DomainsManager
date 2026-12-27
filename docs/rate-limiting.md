@@ -1,8 +1,12 @@
 # 分级速率限制
 
-系统采用分层限流策略，避免在反向代理或 CDN 拓扑不明时误伤共享出口或边缘节点 IP。
+系统将**反机器人（图形验证码 / Cloudflare Turnstile）**与**速率限制**分层解耦。速率限制模块在「系统设置 → 安全设置 → 操作频率限制」下并列提供三种互补、可按部署拓扑组合或替代的策略：
 
-## 默认启用的限流（不依赖客户端 IP）
+1. **用户与会话速率限制**（默认启用，不依赖客户端 IP）
+2. **匿名接口 IP 速率限制（`X-Real-IP`）**（可选，默认关闭）
+3. **算力速率限制（PoW）**（启用反机器人策略时自动生效，不依赖客户端 IP）
+
+## 1. 用户与会话速率限制（默认启用）
 
 管理员可在「系统设置 → 安全设置 → 操作频率限制」中即时调整配额与统计周期：
 
@@ -14,9 +18,9 @@
 
 后台 Worker、Scheduler 和 Notifier 不走 HTTP 速率限制。所有超限请求返回 `429 rate_limited`，并包含 `Retry-After`、`Cache-Control: no-store` 与 `request_id`。
 
-## 匿名接口 IP 限流（可选，默认关闭）
+## 2. 匿名接口 IP 速率限制（可选，默认关闭）
 
-针对无稳定用户标识的匿名风险——例如随机撞库或伪造形式合法的 Turnstile 令牌经服务端转发放大外部验证请求——可在「系统设置 → 安全设置 → 操作频率限制」中显式开启 **启用匿名接口 IP 限流（X-Real-IP）**（`anonymous_ip_rate_limit_enabled`，默认 `false`）。
+针对无稳定用户标识的匿名风险——例如随机撞库或高频拉取挑战——可在「系统设置 → 安全设置 → 操作频率限制」中显式开启 **启用匿名接口 IP 限流（X-Real-IP）**（`anonymous_ip_rate_limit_enabled`，默认 `false`）。
 
 开启后，以下匿名入口会在进入核心逻辑及 Turnstile `siteverify` **之前** 执行 IP 限流：
 
@@ -61,6 +65,18 @@ reverse_proxy 127.0.0.1:7920 {
 ```
 
 如果使用多层负载均衡或 Cloudflare，请在最外层剥离或覆盖客户端自带的 `X-Real-IP`，再转发给应用。
+
+## 3. 算力速率限制（PoW）
+
+当无法开启或依赖 IP 限流时，客户端可通过高频发送无效 Turnstile 令牌迫使服务端向 Cloudflare 发起大量 `siteverify` 请求（甚至触发 403），或高频调用图形验证码渲染接口耗尽服务端 CPU。
+
+为此，PoW 被独立为速率限制策略（`domainsmanager_api/pow.py`，可在「系统设置 → 安全设置 → 操作频率限制」调整 **算力速率限制强度（PoW）**）：
+
+- **统一请求头传参**：所有受保护接口统一通过请求头 `X-PoW-Payload` 传递解载荷，不污染业务表单或 JSON Body。
+- **覆盖范围**：
+  - 图形验证码模式：保护 `GET /api/v1/anti-bot/captcha` 下发，同时继续作为新增域名、刷新域名的无感校验；
+  - Turnstile 模式：保护所有携带 Turnstile 令牌的接口（登录、注册、新增域名、刷新域名），**在请求 Cloudflare `siteverify` 之前**校验 PoW；前端 Web Worker 与 Turnstile 并行计算以降低体感延迟。
+- **防伪造与防重放**：挑战包含服务端 HMAC 签名、128-bit 随机 `id`、操作类型绑定（`operation`）与过期时间戳（`expires_at`），校验通过后由 `rate_limiter.consume_once("pow", id, ttl)` 原子消费，且 PBKDF2 验算放入工作线程执行避免阻塞事件循环。
 
 ## 后端
 

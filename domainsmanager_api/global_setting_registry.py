@@ -205,13 +205,6 @@ GLOBAL_SETTINGS = (
     boolean(
         "captcha_warp", "安全设置", "字符形变", "验证码字符轻微变形，提高自动识别难度。"
     ),
-    choice(
-        "pow_difficulty",
-        "安全设置",
-        "验证强度",
-        "验证计算所需时间：简单最快，困难最慢但拦截自动化程序更有效。",
-        ("easy", "medium", "hard"),
-    ),
     string(
         "turnstile_site_key",
         "安全设置",
@@ -281,6 +274,13 @@ GLOBAL_SETTINGS = (
         "操作频率限制",
         "启用匿名接口 IP 限流（X-Real-IP）",
         "默认关闭。开启后，登录、注册、人机验证、OAuth 与邮箱验证等匿名接口将仅依据反向代理写入的 X-Real-IP 请求头执行限流，防止随机撞库与伪造验证请求转发；开启前请先确认反向代理已覆写客户端传入的 X-Real-IP。",
+    ),
+    choice(
+        "pow_difficulty",
+        "操作频率限制",
+        "算力速率限制强度（PoW）",
+        "与用户/IP 限流并列的前置算力保护，用于保护图形验证码下发、Turnstile 校验请求，并在图形验证码模式下作为新增与刷新域名的无感校验。简单最快，困难拦截自动化程序更有效。",
+        ("easy", "medium", "hard"),
     ),
     integer(
         "check_interval_seconds",

@@ -170,7 +170,6 @@ async def create_domain(
         request,
         session,
         "create_domain",
-        pow_payload=body.pow_payload,
         turnstile_token=body.turnstile_token,
     )
     try:

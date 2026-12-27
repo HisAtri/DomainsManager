@@ -860,25 +860,40 @@ function ImageCaptcha({
   const [answer, setAnswer] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
   const load = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setAnswer("");
     setLoading(true);
     setLoadError(false);
     onChange(null);
-    api.captcha(operation).then(
-      (next) => {
-        setChallenge(next);
-        setLoading(false);
-      },
-      () => {
-        setChallenge(null);
-        setLoadError(true);
-        setLoading(false);
-      },
-    );
+    // 图形验证码下发受独立 PoW 算力速率限制保护，先在后台计算前置 PoW 再通过 X-PoW-Payload 请求图片。
+    solvePow("captcha", controller.signal)
+      .then((powPayload) => {
+        if (controller.signal.aborted) return null;
+        return api.captcha(operation, powPayload);
+      })
+      .then(
+        (next) => {
+          if (controller.signal.aborted || !next) return;
+          setChallenge(next);
+          setLoading(false);
+        },
+        () => {
+          if (controller.signal.aborted) return;
+          setChallenge(null);
+          setLoadError(true);
+          setLoading(false);
+        },
+      );
   }, [operation, onChange]);
+
   useEffect(() => {
     load();
+    return () => abortRef.current?.abort();
   }, [load, generation]);
   useEffect(() => {
     onChange(challenge && answer.trim() ? { token: challenge.token, answer } : null);
@@ -932,10 +947,16 @@ function AuthScreen({
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
   const canRegister = siteConfig.registration_enabled;
   const showRegister = register && canRegister;
+  // Turnstile 模式下并行计算前置 PoW，确保发送至后端的验证请求带有有效算力证明，防止验证放大。
+  const pow = usePowChallenge({
+    operation: showRegister ? "register" : "login",
+    enabled: siteConfig.anti_bot_mode === "turnstile",
+    active: true,
+  });
   const challengeReady =
     siteConfig.anti_bot_mode === "disabled" ||
     (siteConfig.anti_bot_mode === "image_captcha" && Boolean(captcha)) ||
-    (siteConfig.anti_bot_mode === "turnstile" && Boolean(turnstileToken));
+    (siteConfig.anti_bot_mode === "turnstile" && Boolean(turnstileToken) && pow.ready);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -957,8 +978,15 @@ function AuthScreen({
               String(data.get("email") || ""),
               captcha || undefined,
               turnstileToken || undefined,
+              pow.payload || undefined,
             )
-          : await api.login(username, password, captcha || undefined, turnstileToken || undefined),
+          : await api.login(
+              username,
+              password,
+              captcha || undefined,
+              turnstileToken || undefined,
+              pow.payload || undefined,
+            ),
       );
     } catch (e) {
       setError(errorText(e));
@@ -970,6 +998,7 @@ function AuthScreen({
       if (siteConfig.anti_bot_mode === "turnstile") {
         setTurnstileToken(null);
         setTurnstileGeneration((value) => value + 1);
+        pow.retry();
       }
     } finally {
       setBusy(false);
@@ -1024,12 +1053,15 @@ function AuthScreen({
             />
           )}
           {siteConfig.anti_bot_mode === "turnstile" && (
-            <TurnstileChallenge
-              key={`${showRegister ? "register" : "login"}-${turnstileGeneration}`}
-              siteKey={siteConfig.turnstile_site_key}
-              action={showRegister ? "register" : "login"}
-              onChange={setTurnstileToken}
-            />
+            <>
+              <TurnstileChallenge
+                key={`${showRegister ? "register" : "login"}-${turnstileGeneration}`}
+                siteKey={siteConfig.turnstile_site_key}
+                action={showRegister ? "register" : "login"}
+                onChange={setTurnstileToken}
+              />
+              {pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
+            </>
           )}
           {error && <div className="form-error">{error}</div>}
           <button className="primary wide" disabled={busy || !challengeReady}>
@@ -1617,9 +1649,10 @@ function AddDomain({
   const [error, setError] = useState<string | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
+  // 启用任意反机器人模式时均并行计算前置 PoW（图形验证码下作为无感验证，Turnstile 下作为前置防放大门卫）。
   const pow = usePowChallenge({
     operation: "create_domain",
-    enabled: siteConfig.anti_bot_mode === "image_captcha",
+    enabled: siteConfig.anti_bot_mode !== "disabled",
     active: open,
   });
 
@@ -1645,7 +1678,8 @@ function AddDomain({
       onCreated(await api.createDomain(name, monitor, pow.payload || undefined, turnstileToken || undefined));
       setName("");
     } catch (err) {
-      if (err instanceof ApiError && err.code === "anti_bot_verification_failed") pow.retry();
+      // 提交一旦到达服务端验证就会消耗一次性 PoW，无论业务或校验失败均需重新计算。
+      if (siteConfig.anti_bot_mode !== "disabled") pow.retry();
       if (siteConfig.anti_bot_mode === "turnstile") {
         setTurnstileToken(null);
         setTurnstileGeneration((value) => value + 1);
@@ -1691,12 +1725,15 @@ function AddDomain({
             </label>
             {siteConfig.anti_bot_mode === "image_captcha" && <PowStatus state={pow.state} onRetry={pow.retry} />}
             {siteConfig.anti_bot_mode === "turnstile" && (
-              <TurnstileChallenge
-                key={`create-domain-${turnstileGeneration}`}
-                siteKey={siteConfig.turnstile_site_key}
-                action="create_domain"
-                onChange={setTurnstileToken}
-              />
+              <>
+                <TurnstileChallenge
+                  key={`create-domain-${turnstileGeneration}`}
+                  siteKey={siteConfig.turnstile_site_key}
+                  action="create_domain"
+                  onChange={setTurnstileToken}
+                />
+                {pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
+              </>
             )}
             {error && (
               <div className="dialog-error" role="alert">
@@ -1925,7 +1962,7 @@ function DomainDetail({
     setRefreshMode(force ? "force" : "normal");
     try {
       let payload: string | undefined;
-      if (siteConfig.anti_bot_mode === "image_captcha") {
+      if (siteConfig.anti_bot_mode !== "disabled") {
         setPowSolving(true);
         payload = await solvePow("refresh_domain", controller.signal);
         if (controller.signal.aborted) return;

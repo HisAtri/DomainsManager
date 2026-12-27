@@ -1,4 +1,8 @@
-"""Small, operation-bound anti-bot challenges."""
+"""反机器人验证模块：并列提供图形验证码与 Cloudflare Turnstile 两种策略。
+
+前置算力速率限制（PoW）已独立归属 `domainsmanager_api.pow`，本模块在图形验证码下发、
+Turnstile 校验请求以及图形验证码模式的域名操作中调用 `verify_pow` 作为前置门卫或无感验证。
+"""
 
 from __future__ import annotations
 
@@ -12,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 import httpx
-from altcha import Payload, create_challenge, verify_solution
 from captcha.image import ImageCaptcha
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -22,13 +25,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_api.dependencies import get_session
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
+from domainsmanager_api.pow import verify_pow
 from domainsmanager_api.rate_limit import enforce_anonymous_ip_rate_limit
 from domainsmanager_persistence.models import GlobalSetting
 
 Operation = Literal["register", "login", "create_domain", "refresh_domain"]
 router = APIRouter(prefix="/anti-bot", tags=["Anti-bot"])
-_COSTS = {"easy": 1_000, "medium": 5_000, "hard": 15_000}
 _CHALLENGE_TTL_SECONDS = 300
+_MAX_TURNSTILE_TOKEN_LENGTH = 4096
 
 
 class CaptchaChallenge(BaseModel):
@@ -74,7 +78,6 @@ async def config(session: AsyncSession, request: Request) -> dict[str, object]:
         "captcha_rotate",
         "captcha_offset",
         "captcha_warp",
-        "pow_difficulty",
         "turnstile_site_key",
         "turnstile_secret_key",
     )
@@ -119,6 +122,8 @@ async def captcha(
         "login",
     }:
         raise HTTPException(404)
+    # 下发图形验证码属于较高 CPU 成本操作，先通过 PoW 算力速率限制门卫再渲染图片。
+    await verify_pow(request, "captcha")
     answer = "".join(
         secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(5)
     )
@@ -148,26 +153,6 @@ async def captcha(
     )
 
 
-@router.get("/pow", operation_id="getPowChallenge")
-async def pow(
-    operation: Literal["create_domain", "refresh_domain"],
-    request: Request,
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> dict:
-    await enforce_anonymous_ip_rate_limit(request, "anti_bot:pow:ip", "normal")
-    settings = await config(session, request)
-    if settings["anti_bot_mode"] != "image_captcha":
-        raise HTTPException(404)
-    challenge = create_challenge(
-        algorithm="PBKDF2/SHA-256",
-        cost=_COSTS[str(settings["pow_difficulty"])],
-        hmac_secret=request.app.state.settings.jwt_secret_key.get_secret_value(),
-        expires_at=datetime.now(UTC) + timedelta(seconds=_CHALLENGE_TTL_SECONDS),
-        data={"operation": operation},
-    )
-    return challenge.to_dict()
-
-
 async def verify(
     request: Request,
     session: AsyncSession,
@@ -175,7 +160,6 @@ async def verify(
     *,
     captcha_token: str | None = None,
     captcha_answer: str | None = None,
-    pow_payload: str | None = None,
     turnstile_token: str | None = None,
 ) -> None:
     settings = await config(session, request)
@@ -211,35 +195,16 @@ async def verify(
             if not await rate_limiter.consume_once("captcha", replay_key, ttl_seconds):
                 reject()
         else:
-            secret = request.app.state.settings.jwt_secret_key.get_secret_value()
-            result = verify_solution(pow_payload or "", secret)
-            if not result.verified:
-                reject()
-            try:
-                payload = Payload.from_base64(pow_payload or "")
-                if (payload.challenge.parameters.data or {}).get(
-                    "operation"
-                ) != operation:
-                    reject()
-            except (ValueError, KeyError, TypeError):
-                reject()
-                return
-            # 按签发挑战的唯一签名/载荷摘要执行单次消费，阻止 PoW 答案在有效期内重放。
-            signature = getattr(payload.challenge, "signature", None) or (
-                pow_payload or ""
-            )
-            replay_key = hashlib.sha256(str(signature).encode("utf-8")).hexdigest()
-            expires_at_dt = getattr(payload.challenge.parameters, "expires_at", None)
-            if isinstance(expires_at_dt, datetime):
-                ttl_seconds = max(
-                    1, int((expires_at_dt - datetime.now(UTC)).total_seconds()) + 5
-                )
-            else:
-                ttl_seconds = _CHALLENGE_TTL_SECONDS
-            if not await rate_limiter.consume_once("pow", replay_key, ttl_seconds):
-                reject()
+            # 图形验证码模式下，新增与刷新域名继续使用 PoW 作为无感校验方案。
+            await verify_pow(request, operation)
         return
-    if not settings["turnstile_secret_key"] or not turnstile_token:
+    # Turnstile 模式下先过 PoW 算力门卫，阻止客户端发海量无效令牌迫使服务端高频请求 Cloudflare siteverify。
+    await verify_pow(request, operation)
+    if (
+        not settings["turnstile_secret_key"]
+        or not turnstile_token
+        or len(turnstile_token) > _MAX_TURNSTILE_TOKEN_LENGTH
+    ):
         reject()
     try:
         async with httpx.AsyncClient(timeout=5) as client:

@@ -160,6 +160,8 @@ paths:
       operationId: registerUser
       summary: 注册本地用户
       security: []
+      parameters:
+        - $ref: '#/components/parameters/PowPayloadHeader'
       requestBody:
         required: true
         content:
@@ -192,6 +194,8 @@ paths:
       summary: 使用用户名和密码登录
       description: 采用 OAuth2 Password 风格表单。账号不存在、密码错误或账号不可用统一返回 `invalid_credentials`。
       security: []
+      parameters:
+        - $ref: '#/components/parameters/PowPayloadHeader'
       requestBody:
         required: true
         content:
@@ -689,6 +693,8 @@ paths:
       operationId: createDomain
       summary: 新增管理域名
       description: 输入通过 `DomainLookup.normalize()` 标准化；同一用户的 ASCII 域名唯一。M1 不创建刷新任务。
+      parameters:
+        - $ref: '#/components/parameters/PowPayloadHeader'
       requestBody:
         required: true
         content:
@@ -786,6 +792,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/DomainId'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
+        - $ref: '#/components/parameters/PowPayloadHeader'
       requestBody:
         required: false
         content:
@@ -915,24 +922,26 @@ paths:
           in: query
           required: true
           schema: { type: string, enum: [register, login, create_domain, refresh_domain] }
+        - $ref: '#/components/parameters/PowPayloadHeader'
       responses:
         '200':
           description: 图片验证码挑战与加密令牌
         '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
         '429': { $ref: '#/components/responses/RateLimited' }
   /anti-bot/pow:
     get:
-      tags: [Anti-bot]
+      tags: [Rate limit]
       operationId: getPowChallenge
-      summary: 获取 ALTCHA 工作量证明挑战
+      summary: 获取工作量证明（PoW）速率限制挑战
       parameters:
         - name: operation
           in: query
           required: true
-          schema: { type: string, enum: [create_domain, refresh_domain] }
+          schema: { type: string, enum: [captcha, register, login, create_domain, refresh_domain] }
       responses:
         '200':
-          description: ALTCHA PoW 挑战载荷
+          description: ALTCHA PoW 挑战载荷（含 128-bit ID、操作绑定、过期时间与 HMAC 签名）
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/RateLimited' }
   /admin/settings:
@@ -1224,6 +1233,12 @@ components:
       required: true
       description: 使用资源 ETag（由 `version` 生成）实施乐观并发控制。
       schema: { type: string, pattern: '^"[1-9][0-9]*"$' }
+    PowPayloadHeader:
+      name: X-PoW-Payload
+      in: header
+      required: false
+      description: Base64 编码的 ALTCHA 工作量证明解载荷，用于在启用反机器人策略时保护高成本校验入口。
+      schema: { type: string, maxLength: 4096 }
   responses:
     Unauthorized:
       description: Access Token 缺失、无效或过期

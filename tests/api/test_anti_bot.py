@@ -52,13 +52,15 @@ def admin_headers(client: TestClient) -> dict[str, str]:
     return {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
 
 
-def enable_pow(client: TestClient) -> None:
-    headers = admin_headers(client)
-    settings = client.get("/api/v1/admin/settings", headers=headers).json()
+def enable_pow(
+    client: TestClient, headers: dict[str, str] | None = None
+) -> dict[str, str]:
+    auth_headers = headers or admin_headers(client)
+    settings = client.get("/api/v1/admin/settings", headers=auth_headers).json()
     versions = {item["key"]: item["version"] for item in settings}
     response = client.put(
         "/api/v1/admin/settings",
-        headers=headers,
+        headers=auth_headers,
         json={
             "settings": [
                 {
@@ -75,21 +77,29 @@ def enable_pow(client: TestClient) -> None:
         },
     )
     assert response.status_code == 200
+    return auth_headers
 
 
-def enable_turnstile(client: TestClient) -> None:
-    headers = admin_headers(client)
-    settings = client.get("/api/v1/admin/settings", headers=headers).json()
+def enable_turnstile(
+    client: TestClient, headers: dict[str, str] | None = None
+) -> dict[str, str]:
+    auth_headers = headers or admin_headers(client)
+    settings = client.get("/api/v1/admin/settings", headers=auth_headers).json()
     versions = {item["key"]: item["version"] for item in settings}
     response = client.put(
         "/api/v1/admin/settings",
-        headers=headers,
+        headers=auth_headers,
         json={
             "settings": [
                 {
                     "key": "anti_bot_mode",
                     "value": "turnstile",
                     "version": versions["anti_bot_mode"],
+                },
+                {
+                    "key": "pow_difficulty",
+                    "value": "easy",
+                    "version": versions["pow_difficulty"],
                 },
                 {
                     "key": "turnstile_site_key",
@@ -105,12 +115,17 @@ def enable_turnstile(client: TestClient) -> None:
         },
     )
     assert response.status_code == 200
+    return auth_headers
 
 
 def solve_pow(client: TestClient, operation: str) -> str:
     response = client.get(f"/api/v1/anti-bot/pow?operation={operation}")
     assert response.status_code == 200
-    challenge = Challenge.from_dict(response.json())
+    body = response.json()
+    data = body["parameters"]["data"]
+    assert data["operation"] == operation
+    assert isinstance(data["id"], str) and len(data["id"]) == 32
+    challenge = Challenge.from_dict(body)
     solution = solve_challenge(challenge)
     assert solution is not None
     return Payload(challenge, solution).to_base64()
@@ -118,22 +133,40 @@ def solve_pow(client: TestClient, operation: str) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_pow_endpoint_requires_image_captcha_mode(tmp_path: Path) -> None:
+async def test_pow_endpoint_is_enabled_for_all_active_anti_bot_modes(
+    tmp_path: Path,
+) -> None:
     client = await make_client(tmp_path)
     with client:
         assert (
             client.get("/api/v1/anti-bot/pow?operation=create_domain").status_code
             == 404
         )
-        enable_pow(client)
-        challenge = client.get("/api/v1/anti-bot/pow?operation=create_domain")
-        assert challenge.status_code == 200
-        assert challenge.json()["parameters"]["data"]["operation"] == "create_domain"
+        admin = enable_pow(client)
+        for operation in (
+            "captcha",
+            "register",
+            "login",
+            "create_domain",
+            "refresh_domain",
+        ):
+            challenge = client.get(f"/api/v1/anti-bot/pow?operation={operation}")
+            assert challenge.status_code == 200
+            data = challenge.json()["parameters"]["data"]
+            assert data["operation"] == operation
+            assert isinstance(data["id"], str) and len(data["id"]) == 32
+
+        enable_turnstile(client, admin)
+        turnstile_challenge = client.get("/api/v1/anti-bot/pow?operation=login")
+        assert turnstile_challenge.status_code == 200
+        assert turnstile_challenge.json()["parameters"]["data"]["operation"] == "login"
 
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_create_domain_accepts_matching_pow_payload(tmp_path: Path) -> None:
+async def test_create_domain_accepts_matching_pow_header_and_rejects_body_field(
+    tmp_path: Path,
+) -> None:
     client = await make_client(tmp_path)
     with client:
         headers = user_headers(client, "pow-owner")
@@ -148,17 +181,14 @@ async def test_create_domain_accepts_matching_pow_payload(tmp_path: Path) -> Non
 
         garbage = client.post(
             "/api/v1/domains",
-            json={
-                "name": "example.com",
-                "monitor_enabled": False,
-                "pow_payload": "not-a-payload",
-            },
-            headers=headers,
+            json={"name": "example.com", "monitor_enabled": False},
+            headers={**headers, "X-PoW-Payload": "not-a-payload"},
         )
         assert garbage.status_code == 422
         assert garbage.json()["code"] == "anti_bot_verification_failed"
 
-        created = client.post(
+        # PoW 载荷统一改由 X-PoW-Payload 请求头传参，Body 中不再接受 pow_payload 字段。
+        legacy_body = client.post(
             "/api/v1/domains",
             json={
                 "name": "example.com",
@@ -166,6 +196,13 @@ async def test_create_domain_accepts_matching_pow_payload(tmp_path: Path) -> Non
                 "pow_payload": solve_pow(client, "create_domain"),
             },
             headers=headers,
+        )
+        assert legacy_body.status_code == 422
+
+        created = client.post(
+            "/api/v1/domains",
+            json={"name": "example.com", "monitor_enabled": False},
+            headers={**headers, "X-PoW-Payload": solve_pow(client, "create_domain")},
         )
         assert created.status_code == 201
 
@@ -187,22 +224,24 @@ async def test_refresh_domain_rejects_create_domain_payload(tmp_path: Path) -> N
 
         mismatched = client.post(
             f"/api/v1/domains/{domain_id}/refresh",
-            json={
-                "force_refresh": False,
-                "pow_payload": solve_pow(client, "create_domain"),
+            json={"force_refresh": False},
+            headers={
+                **headers,
+                "Idempotency-Key": "refresh-mismatch-1",
+                "X-PoW-Payload": solve_pow(client, "create_domain"),
             },
-            headers={**headers, "Idempotency-Key": "refresh-mismatch-1"},
         )
         assert mismatched.status_code == 422
         assert mismatched.json()["code"] == "anti_bot_verification_failed"
 
         refreshed = client.post(
             f"/api/v1/domains/{domain_id}/refresh",
-            json={
-                "force_refresh": False,
-                "pow_payload": solve_pow(client, "refresh_domain"),
+            json={"force_refresh": False},
+            headers={
+                **headers,
+                "Idempotency-Key": "refresh-ok-1",
+                "X-PoW-Payload": solve_pow(client, "refresh_domain"),
             },
-            headers={**headers, "Idempotency-Key": "refresh-ok-1"},
         )
         assert refreshed.status_code == 202
 
@@ -219,18 +258,17 @@ async def test_expired_pow_payload_is_rejected(tmp_path: Path) -> None:
             cost=1000,
             hmac_secret=SECRET,
             expires_at=datetime.now(UTC) - timedelta(minutes=1),
-            data={"operation": "create_domain"},
+            data={"id": "0" * 32, "operation": "create_domain"},
         )
         solution = solve_challenge(challenge)
         assert solution is not None
         expired = client.post(
             "/api/v1/domains",
-            json={
-                "name": "expired.example",
-                "monitor_enabled": False,
-                "pow_payload": Payload(challenge, solution).to_base64(),
+            json={"name": "expired.example", "monitor_enabled": False},
+            headers={
+                **headers,
+                "X-PoW-Payload": Payload(challenge, solution).to_base64(),
             },
-            headers=headers,
         )
         assert expired.status_code == 422
         assert expired.json()["code"] == "anti_bot_verification_failed"
@@ -238,10 +276,14 @@ async def test_expired_pow_payload_is_rejected(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_turnstile_tokens_protect_all_four_operations(
+async def test_turnstile_tokens_require_pow_before_siteverify_and_protect_all_operations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    verify_calls = 0
+
     async def siteverify(_client, _url: str, *, data: dict[str, str]):
+        nonlocal verify_calls
+        verify_calls += 1
         # Turnstile remoteip 为可选参数，反代/CDN 下不应向验证服务传递不准确的直连 IP。
         assert "remoteip" not in data
         action = data["response"].removeprefix("token-")
@@ -252,11 +294,25 @@ async def test_turnstile_tokens_protect_all_four_operations(
     with client:
         enable_turnstile(client)
 
-        missing = client.post(
+        # 未携带或携带非法 X-PoW-Payload 时必须在调用 Cloudflare siteverify 之前直接拒绝。
+        without_pow = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "pow-admin",
+                "password": "123456",
+                "turnstile_token": "token-login",
+            },
+        )
+        assert without_pow.status_code == 422
+        assert verify_calls == 0
+
+        missing_token = client.post(
             "/api/v1/auth/login",
             data={"username": "pow-admin", "password": "123456"},
+            headers={"X-PoW-Payload": solve_pow(client, "login")},
         )
-        assert missing.status_code == 422
+        assert missing_token.status_code == 422
+        assert verify_calls == 0
 
         mismatched = client.post(
             "/api/v1/auth/login",
@@ -265,9 +321,12 @@ async def test_turnstile_tokens_protect_all_four_operations(
                 "password": "123456",
                 "turnstile_token": "token-register",
             },
+            headers={"X-PoW-Payload": solve_pow(client, "login")},
         )
         assert mismatched.status_code == 422
+        assert verify_calls == 1
 
+        reg_pow = solve_pow(client, "register")
         registered = client.post(
             "/api/v1/auth/register",
             json={
@@ -275,8 +334,23 @@ async def test_turnstile_tokens_protect_all_four_operations(
                 "password": "123456",
                 "turnstile_token": "token-register",
             },
+            headers={"X-PoW-Payload": reg_pow},
         )
         assert registered.status_code == 201
+        assert verify_calls == 2
+
+        # 重放已消费的 PoW 头不得再次触发 siteverify。
+        replayed_reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "turnstile-owner-2",
+                "password": "123456",
+                "turnstile_token": "token-register",
+            },
+            headers={"X-PoW-Payload": reg_pow},
+        )
+        assert replayed_reg.status_code == 422
+        assert verify_calls == 2
 
         logged_in = client.post(
             "/api/v1/auth/login",
@@ -285,6 +359,7 @@ async def test_turnstile_tokens_protect_all_four_operations(
                 "password": "123456",
                 "turnstile_token": "token-login",
             },
+            headers={"X-PoW-Payload": solve_pow(client, "login")},
         )
         assert logged_in.status_code == 200
         headers = {
@@ -298,7 +373,7 @@ async def test_turnstile_tokens_protect_all_four_operations(
                 "monitor_enabled": False,
                 "turnstile_token": "token-create_domain",
             },
-            headers=headers,
+            headers={**headers, "X-PoW-Payload": solve_pow(client, "create_domain")},
         )
         assert created.status_code == 201
 
@@ -308,14 +383,20 @@ async def test_turnstile_tokens_protect_all_four_operations(
                 "force_refresh": False,
                 "turnstile_token": "token-refresh_domain",
             },
-            headers={**headers, "Idempotency-Key": "turnstile-refresh-1"},
+            headers={
+                **headers,
+                "Idempotency-Key": "turnstile-refresh-1",
+                "X-PoW-Payload": solve_pow(client, "refresh_domain"),
+            },
         )
         assert refreshed.status_code == 202
 
 
 @pytest.mark.asyncio
 @pytest.mark.api
-async def test_captcha_and_pow_tokens_cannot_be_replayed(tmp_path: Path) -> None:
+async def test_captcha_issuance_and_tokens_are_protected_by_pow_and_single_use(
+    tmp_path: Path,
+) -> None:
     import base64
     import hashlib
     import json
@@ -327,8 +408,31 @@ async def test_captcha_and_pow_tokens_cannot_be_replayed(tmp_path: Path) -> None
         headers = user_headers(client, "replay-owner")
         enable_pow(client)
 
-        challenge = client.get("/api/v1/anti-bot/captcha?operation=login")
+        # 获取图形验证码前必须通过 PoW 算力速率限制门卫。
+        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 422
+        assert (
+            client.get(
+                "/api/v1/anti-bot/captcha?operation=login",
+                headers={"X-PoW-Payload": solve_pow(client, "login")},
+            ).status_code
+            == 422
+        )
+
+        captcha_pow = solve_pow(client, "captcha")
+        challenge = client.get(
+            "/api/v1/anti-bot/captcha?operation=login",
+            headers={"X-PoW-Payload": captcha_pow},
+        )
         assert challenge.status_code == 200
+        # 同一份 captcha PoW 不允许重放。
+        assert (
+            client.get(
+                "/api/v1/anti-bot/captcha?operation=login",
+                headers={"X-PoW-Payload": captcha_pow},
+            ).status_code
+            == 422
+        )
+
         token = challenge.json()["token"]
         fernet = Fernet(
             base64.urlsafe_b64encode(hashlib.sha256(SECRET.encode()).digest())
@@ -361,23 +465,15 @@ async def test_captcha_and_pow_tokens_cannot_be_replayed(tmp_path: Path) -> None
         pow_payload = solve_pow(client, "create_domain")
         first_create = client.post(
             "/api/v1/domains",
-            json={
-                "name": "replay-one.com",
-                "monitor_enabled": False,
-                "pow_payload": pow_payload,
-            },
-            headers=headers,
+            json={"name": "replay-one.com", "monitor_enabled": False},
+            headers={**headers, "X-PoW-Payload": pow_payload},
         )
         assert first_create.status_code == 201
 
         replayed_create = client.post(
             "/api/v1/domains",
-            json={
-                "name": "replay-two.com",
-                "monitor_enabled": False,
-                "pow_payload": pow_payload,
-            },
-            headers=headers,
+            json={"name": "replay-two.com", "monitor_enabled": False},
+            headers={**headers, "X-PoW-Payload": pow_payload},
         )
         assert replayed_create.status_code == 422
         assert replayed_create.json()["code"] == "anti_bot_verification_failed"

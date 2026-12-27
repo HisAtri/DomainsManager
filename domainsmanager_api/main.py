@@ -18,6 +18,8 @@ from domainsmanager_api.api.tasks import router as tasks_router
 from domainsmanager_api.errors import install_exception_handlers
 from domainsmanager_api.frontend import FrontendApp
 from domainsmanager_api.middleware import RequestIdMiddleware
+from domainsmanager_api.pow import POW_HEADER_NAME
+from domainsmanager_api.pow import router as pow_router
 from domainsmanager_api.resources import Resources, create_resources
 from domainsmanager_api.settings import Settings, get_settings
 
@@ -84,7 +86,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=effective_settings.cors_origins,
             allow_credentials=True,
-            # 管理端全局设置保存使用 PUT，管理端软删除域名需携带 X-Confirm-Action 请求头。
+            # 管理端全局设置保存使用 PUT，管理端软删除域名需携带 X-Confirm-Action，PoW 统一使用 X-PoW-Payload 请求头。
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=[
                 "Authorization",
@@ -92,6 +94,7 @@ def create_app(
                 "Idempotency-Key",
                 "If-Match",
                 "X-Confirm-Action",
+                POW_HEADER_NAME,
                 "X-Request-ID",
             ],
         )
@@ -105,6 +108,7 @@ def create_app(
     app.include_router(oauth_router, prefix=effective_settings.api_prefix)
     app.include_router(site_config_router, prefix=effective_settings.api_prefix)
     app.include_router(anti_bot_router, prefix=effective_settings.api_prefix)
+    app.include_router(pow_router, prefix=effective_settings.api_prefix)
     app.include_router(admin_router, prefix=effective_settings.api_prefix)
     app.include_router(domains_router, prefix=effective_settings.api_prefix)
     app.include_router(tasks_router, prefix=effective_settings.api_prefix)

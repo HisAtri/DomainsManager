@@ -76,6 +76,15 @@ def test_oauth_empty_state_and_cors(tmp_path: Path) -> None:
             },
         )
         assert delete_preflight.status_code == 200
+        pow_preflight = client.options(
+            "/api/v1/anti-bot/captcha",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "X-PoW-Payload",
+            },
+        )
+        assert pow_preflight.status_code == 200
 
 
 def test_frontend_routes_assets_and_reserved_paths(tmp_path: Path) -> None:

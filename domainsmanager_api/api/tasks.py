@@ -126,7 +126,6 @@ async def refresh_domain(
         request,
         session,
         "refresh_domain",
-        pow_payload=body.pow_payload,
         turnstile_token=body.turnstile_token,
     )
     if idempotency_key is None or not 8 <= len(idempotency_key) <= 128:
