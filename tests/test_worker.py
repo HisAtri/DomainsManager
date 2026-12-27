@@ -42,12 +42,13 @@ async def test_worker_uses_configured_polling_and_closes_resources() -> None:
 
 
 @pytest.mark.asyncio
-async def test_worker_spreads_backlog_before_claiming_tasks():
+async def test_worker_does_not_spread_backlog_on_startup():
+    """重启/扩容单个 Worker 不应触发全站逾期打散（仅由 Scheduler 启动时负责）。"""
     stop = Event()
     calls = []
     settings = Settings(_env_file=None, jwt_secret_key="x", refresh_token_pepper="y")
     resources = Mock(spec=Resources)
-    resources.reload_global_policies = AsyncMock(return_value=settings)
+    resources.ensure_fresh_policies = AsyncMock(return_value=settings)
     resources.close = AsyncMock()
 
     async def spread():
@@ -64,7 +65,7 @@ async def test_worker_spreads_backlog_before_claiming_tasks():
     await run(
         settings=settings, stop=stop, resource_factory=AsyncMock(return_value=resources)
     )
-    assert calls == ["spread", "claim"]
+    assert calls == ["claim"]
     resources.close.assert_awaited_once()
 
 

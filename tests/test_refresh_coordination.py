@@ -102,11 +102,14 @@ async def test_restart_spreads_existing_backlog_even_if_next_cycle_is_future(
         domain.next_check_at = NOW + INTERVAL
         row = await session.get(DomainRefreshTask, task.id)
         row.status = state
-        if state == "running":
+        # 模拟真正超过宽限期（5 分钟）的积压任务，避免与刚正常入队的定时任务混淆。
+        if state == "queued":
+            row.available_at = NOW - timedelta(minutes=10)
+        elif state == "running":
             row.lease_token, row.lease_owner, row.lease_until = (
                 uuid4(),
                 "dead-worker",
-                NOW - timedelta(seconds=1),
+                NOW - timedelta(minutes=10),
             )
     scheduler = DomainSchedulerService(
         unit_of_work=env.factory, clock=lambda: NOW, random_offset_seconds=lambda _: 120
