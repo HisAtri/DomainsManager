@@ -155,12 +155,25 @@ class NotificationOutboxService:
         if message is None:
             return False
         stop_heartbeat = asyncio.Event()
+        lease_lost = asyncio.Event()
+        deliver_task = asyncio.create_task(
+            self._deliver(message),
+            name=f"outbox-deliver-{message.id}",
+        )
         heartbeat = asyncio.create_task(
-            self._maintain_lease(message, stop_heartbeat),
+            self._maintain_lease(message, stop_heartbeat, lease_lost, deliver_task),
             name=f"outbox-lease-{message.id}",
         )
         try:
-            result = await self._deliver(message)
+            result = await deliver_task
+        except asyncio.CancelledError:
+            # 租约丢失触发的内部取消直接结束本轮；外部取消先取消并等待投递协程结束再上抛。
+            if not lease_lost.is_set():
+                if not deliver_task.done():
+                    deliver_task.cancel()
+                await asyncio.gather(deliver_task, return_exceptions=True)
+                raise
+            return True
         except NotificationDeliverySuppressed as error:
             async with self._unit_of_work() as uow:
                 await uow.notifications.suppress_outbox(
@@ -221,9 +234,13 @@ class NotificationOutboxService:
         return True
 
     async def _maintain_lease(
-        self, message: OutboxMessage, stop: asyncio.Event
+        self,
+        message: OutboxMessage,
+        stop: asyncio.Event,
+        lease_lost: asyncio.Event,
+        deliver_task: asyncio.Task[NotificationDeliveryResult],
     ) -> None:
-        """投递 SMTP/Webhook 期间定期续约租约，避免慢响应触发其他 Worker 重复投递。"""
+        """投递 SMTP/Webhook 期间定期续约租约；续租失败时立即中断在途投递，降低重复发送窗口。"""
         interval = max(1.0, self._lease_duration.total_seconds() / 3)
         while True:
             try:
@@ -240,6 +257,9 @@ class NotificationOutboxService:
                             now,
                         )
                         if not renewed:
+                            lease_lost.set()
+                            if not deliver_task.done():
+                                deliver_task.cancel()
                             return
                         await uow.commit()
                 except Exception:

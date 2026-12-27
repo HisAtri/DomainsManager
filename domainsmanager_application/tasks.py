@@ -334,8 +334,11 @@ class RefreshTaskService:
         try:
             outcome = await lookup_task
         except asyncio.CancelledError:
-            # 仅当租约丢失触发内部取消时正常结束本轮；外部取消继续上抛。
+            # 仅当租约丢失触发内部取消时正常结束本轮；外部取消需先回收查询协程再继续上抛，防止孤儿任务泄漏。
             if not lease_lost.is_set():
+                if not lookup_task.done():
+                    lookup_task.cancel()
+                await asyncio.gather(lookup_task, return_exceptions=True)
                 raise
             return True
         except Exception as error:  # noqa: BLE001 - 将非预期查询异常落盘为任务失败，避免任务卡死至租约过期

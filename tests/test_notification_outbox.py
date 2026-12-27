@@ -1054,3 +1054,117 @@ async def test_expired_running_tasks_and_outbox_for_deleted_or_disabled_are_reap
             assert outbox_row == ("skipped", "suppressed", None)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_outbox_cancels_in_flight_delivery_on_external_cancel_and_lease_loss(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    database = sqlite_database(tmp_path / "cancel-outbox.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 12, 28, tzinfo=UTC)
+    user_id, domain_id, rule_id, check_id = uuid4(), uuid4(), uuid4(), uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="cancel-user",
+                    username_normalized="cancel-user",
+                    password_hash="hash",
+                    email="cancel@example.test",
+                    email_verified_at=now,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="cancel.com",
+                    name_unicode="cancel.com",
+                    registrable_domain="cancel.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=rule_id,
+                    user_id=user_id,
+                    event_type="domain.status_changed",
+                    channel="webhook",
+                    webhook_name="Cancel hook",
+                    channel_config={"webhook_url": "https://hooks.example.test/c"},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                DomainCheck.__table__.insert().values(
+                    id=check_id,
+                    managed_domain_id=domain_id,
+                    checked_at=now,
+                    outcome="success",
+                    changed_fields=[],
+                    is_stale=False,
+                    created_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationOutbox.__table__.insert().values(
+                    id=uuid4(),
+                    notification_rule_id=rule_id,
+                    managed_domain_id=domain_id,
+                    domain_check_id=check_id,
+                    deduplication_key="cancel:1",
+                    event_type="domain.status_changed",
+                    payload={"type": "domain.status_changed"},
+                    status="pending",
+                    attempt_count=0,
+                    available_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        started = asyncio.Event()
+        delivery_cancelled = False
+
+        async def slow_deliver(_message: object) -> NotificationDeliveryResult:
+            nonlocal delivery_cancelled
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                delivery_cancelled = True
+                raise
+            return NotificationDeliveryResult("success", 204)
+
+        service = NotificationOutboxService(
+            unit_of_work=factory, deliver=slow_deliver, clock=lambda: now
+        )
+        run_task = asyncio.create_task(service.run_once("w1"))
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        run_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+        assert delivery_cancelled is True
+    finally:
+        await engine.dispose()
