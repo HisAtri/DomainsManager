@@ -288,7 +288,10 @@ class RefreshTaskService:
         now = self._clock()
         async with self._unit_of_work() as uow:
             task = await uow.tasks.claim(
-                worker_id, now, now + self._policy.lease_duration
+                worker_id,
+                now,
+                now + self._policy.lease_duration,
+                next_check_at=now + self._policy.successful_check_interval,
             )
             # 即使没有认领到新任务，也提交 claim 过程中对过期耗尽任务的终态收口。
             await uow.commit()

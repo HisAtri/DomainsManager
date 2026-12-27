@@ -283,30 +283,61 @@ class SqlAlchemyTaskRepository:
         await self._session.flush()
 
     async def claim(
-        self, worker_id: str, now: datetime, lease_until: datetime
+        self,
+        worker_id: str,
+        now: datetime,
+        lease_until: datetime,
+        *,
+        next_check_at: datetime | None = None,
     ) -> RefreshTaskRecord | None:
         # 租约过期且已耗尽 max_attempts 的任务直接收口为 failed，防止毒丸任务无限重领死循环。
-        await self._session.execute(
-            update(DomainRefreshTask)
-            .where(
-                DomainRefreshTask.status == "running",
-                DomainRefreshTask.lease_until.is_not(None),
-                DomainRefreshTask.lease_until <= now,
-                DomainRefreshTask.attempt_count >= DomainRefreshTask.max_attempts,
+        exhausted_domain_ids = (
+            (
+                await self._session.execute(
+                    update(DomainRefreshTask)
+                    .where(
+                        DomainRefreshTask.status == "running",
+                        DomainRefreshTask.lease_until.is_not(None),
+                        DomainRefreshTask.lease_until <= now,
+                        DomainRefreshTask.attempt_count
+                        >= DomainRefreshTask.max_attempts,
+                    )
+                    .values(
+                        status="failed",
+                        error_code="lease_expired_exhausted",
+                        error_message="Task exceeded max attempts after worker lease expiry",
+                        result_code="failed",
+                        result_message="Task exceeded max attempts after worker lease expiry",
+                        completed_at=now,
+                        lease_token=None,
+                        lease_owner=None,
+                        lease_until=None,
+                        updated_at=now,
+                    )
+                    .returning(DomainRefreshTask.managed_domain_id)
+                )
             )
-            .values(
-                status="failed",
-                error_code="lease_expired_exhausted",
-                error_message="Task exceeded max attempts after worker lease expiry",
-                result_code="failed",
-                result_message="Task exceeded max attempts after worker lease expiry",
-                completed_at=now,
-                lease_token=None,
-                lease_owner=None,
-                lease_until=None,
-                updated_at=now,
-            )
+            .scalars()
+            .all()
         )
+        # 若首次刷新在最后一次尝试时因 Worker 崩溃被收口，必须补齐开启监控域名的 next_check_at，
+        # 否则该域名因 next_check_at 为空会被定时调度器永久遗忘。
+        if exhausted_domain_ids and next_check_at is not None:
+            await self._session.execute(
+                update(ManagedDomain)
+                .where(
+                    ManagedDomain.id.in_(set(exhausted_domain_ids)),
+                    ManagedDomain.monitor_enabled.is_(True),
+                    ManagedDomain.deleted_at.is_(None),
+                    ManagedDomain.next_check_at.is_(None),
+                )
+                .values(
+                    next_check_at=next_check_at,
+                    last_outcome="lease_expired_exhausted",
+                    updated_at=now,
+                    version=ManagedDomain.version + 1,
+                )
+            )
         claimable = or_(
             and_(
                 DomainRefreshTask.status == "queued",

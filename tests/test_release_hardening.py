@@ -326,9 +326,16 @@ async def test_expired_lease_poison_pill_and_initial_failure_next_check(
                 )
             )
 
-        # P1-12: claim 必须把已耗尽 max_attempts 的过期租约任务收口为 failed，而非再次认领
+        # P1-12: claim 必须把已耗尽 max_attempts 的过期租约任务收口为 failed，
+        # 同时为首次刷新崩溃且 next_check_at 为空的监控域名补齐下次检查时间，避免被永久遗忘。
+        expected_next = now + timedelta(days=7)
         async with uow_factory() as uow:
-            claimed = await uow.tasks.claim("worker-2", now, now + timedelta(minutes=2))
+            claimed = await uow.tasks.claim(
+                "worker-2",
+                now,
+                now + timedelta(minutes=2),
+                next_check_at=expected_next,
+            )
             await uow.commit()
         assert claimed is None
         async with sessions() as session:
@@ -336,6 +343,13 @@ async def test_expired_lease_poison_pill_and_initial_failure_next_check(
             assert poison is not None
             assert poison.status == "failed"
             assert poison.error_code == "lease_expired_exhausted"
+            poison_domain = await session.get(ManagedDomain, domain_id)
+            assert poison_domain is not None
+            assert poison_domain.next_check_at is not None
+            assert poison_domain.last_outcome == "lease_expired_exhausted"
+            # 重置 next_check_at 为空以独立验证 complete_failure 路径同样会补齐调度时间
+            poison_domain.next_check_at = None
+            await session.commit()
 
         # P1-9: 首次刷新终态失败时必须补齐 next_check_at 防止域名脱离调度
         lookup = AsyncMock()
