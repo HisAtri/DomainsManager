@@ -34,16 +34,21 @@ async def run(
 ) -> None:
     effective = settings or get_settings()
     resources = await resource_factory(effective)
-    policies = (
-        await resources.ensure_fresh_policies()
-        if isinstance(resources, Resources)
-        else RuntimePolicies()
-    )
+    policies = RuntimePolicies()
     stopped = stop or Event()
     cleanup_signals = install_shutdown_signals(stopped) if stop is None else None
     worker_id = default_worker_id()
     consecutive_errors = 0
     try:
+        if isinstance(resources, Resources):
+            try:
+                policies = await resources.ensure_fresh_policies()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Startup policy load failed for notifier %s; retrying in loop",
+                    worker_id,
+                    exc_info=True,
+                )
         while not stopped.is_set():
             try:
                 if isinstance(resources, Resources):

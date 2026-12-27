@@ -146,3 +146,69 @@ async def test_complete_server_creates_and_closes_one_shared_resources(
 
     assert len(created) == 1
     assert closed == 1
+
+
+@pytest.mark.asyncio
+async def test_server_supervises_crashed_component_and_reports_unready(
+    tmp_path: Path,
+) -> None:
+    import domainsmanager_api.server as server_module
+    from domainsmanager_api.resources import create_resources
+
+    database_path = tmp_path / "server-supervise.db"
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database_path),
+        jwt_secret_key="a" * 32,
+        refresh_token_pepper="b" * 32,
+    )
+    shared = create_resources(settings)
+    original_create = server_module.create_resources
+    server_module.create_resources = lambda _cfg: shared  # type: ignore[assignment]
+    attempts = 0
+    recovered = asyncio.Event()
+
+    async def flaky_worker(*, settings: Settings, stop: asyncio.Event) -> None:
+        nonlocal attempts
+        del settings
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient worker crash")
+        recovered.set()
+        await stop.wait()
+
+    async def steady(*, settings: Settings, stop: asyncio.Event) -> None:
+        del settings
+        await stop.wait()
+
+    saw_unready = False
+
+    class Server:
+        started = True
+
+        async def serve(self) -> None:
+            nonlocal saw_unready
+            for _ in range(50):
+                if not shared.background_ready():
+                    saw_unready = True
+                    break
+                await asyncio.sleep(0.005)
+            await asyncio.wait_for(recovered.wait(), timeout=2.0)
+
+    try:
+        await run(
+            settings=settings,
+            worker_runner=flaky_worker,
+            scheduler_runner=steady,
+            notifier_runner=steady,
+            server_factory=lambda _: Server(),  # type: ignore[return-value]
+            restart_backoff_seconds=0.05,
+            max_restart_backoff_seconds=0.1,
+        )
+    finally:
+        server_module.create_resources = original_create
+
+    assert attempts >= 2
+    assert saw_unready is True
+    assert shared.background_ready() is True

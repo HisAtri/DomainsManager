@@ -72,6 +72,13 @@ class Resources:
     _expected_migration_heads: set[str] | None = field(
         default=None, init=False, repr=False
     )
+    background_health: dict[str, bool] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def background_ready(self) -> bool:
+        """一体化模式下任一后台监督协程异常退出且尚未恢复时，向 /health/ready 报告未就绪。"""
+        return all(self.background_health.values())
 
     async def _read_policies_fingerprint(self) -> tuple[int, int, str | None]:
         async with self.sessions() as session:

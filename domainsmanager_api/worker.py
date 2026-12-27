@@ -39,17 +39,21 @@ async def run(
 ) -> None:
     effective_settings = settings or get_settings()
     resources = await resource_factory(effective_settings)
-    policies = (
-        await resources.ensure_fresh_policies()
-        if isinstance(resources, Resources)
-        else RuntimePolicies()
-    )
+    policies = RuntimePolicies()
     worker_id = os.environ.get("DOMAINSMANAGER_WORKER_ID", default_worker_id())
     effective_stop = stop or Event()
     cleanup_signals = install_shutdown_signals(effective_stop) if stop is None else None
     consecutive_errors = 0
     try:
         if isinstance(resources, Resources):
+            try:
+                policies = await resources.ensure_fresh_policies()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Startup policy load failed for worker %s; retrying in loop",
+                    worker_id,
+                    exc_info=True,
+                )
             try:
                 await run_component_cycle(
                     "worker", worker_id, resources.scheduler.spread_overdue()

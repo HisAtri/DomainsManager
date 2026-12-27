@@ -224,3 +224,20 @@ def test_ready_caches_alembic_heads_and_checks_rate_limiter_readiness(
             "message": "Rate limit store is unavailable",
             "request_id": "request-login-503",
         }
+
+        # 模拟一体化模式下后台协程崩溃尚未恢复：/health/ready 应返回 503。
+        test_client.app.state.resources.rate_limiter.is_ready = AsyncMock(
+            return_value=True
+        )
+        test_client.app.state.resources.background_health["worker"] = False
+        bg_down = test_client.get(
+            "/health/ready", headers={"X-Request-ID": "request-worker-down"}
+        )
+        assert bg_down.status_code == 503
+        assert bg_down.json() == {
+            "code": "service_unavailable",
+            "message": "Background component is unavailable",
+            "request_id": "request-worker-down",
+        }
+        test_client.app.state.resources.background_health["worker"] = True
+        assert test_client.get("/health/ready").status_code == 200

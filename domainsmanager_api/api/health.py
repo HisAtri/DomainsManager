@@ -50,4 +50,12 @@ async def ready(
             code="service_unavailable",
             message="Rate limit store is unavailable",
         )
+    background_ready = getattr(resources, "background_ready", None)
+    if callable(background_ready) and not background_ready():
+        return error_response(
+            request,
+            status_code=503,
+            code="service_unavailable",
+            message="Background component is unavailable",
+        )
     return HealthStatus()

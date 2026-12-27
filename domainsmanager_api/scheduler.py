@@ -39,16 +39,21 @@ async def run(
 ) -> None:
     effective_settings = settings or get_settings()
     resources = await resource_factory(effective_settings)
-    policies = (
-        await resources.ensure_fresh_policies()
-        if isinstance(resources, Resources)
-        else RuntimePolicies()
-    )
+    policies = RuntimePolicies()
     effective_stop = stop or Event()
     cleanup_signals = install_shutdown_signals(effective_stop) if stop is None else None
     scheduler_id = default_scheduler_id()
     consecutive_errors = 0
     try:
+        if isinstance(resources, Resources):
+            try:
+                policies = await resources.ensure_fresh_policies()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Startup policy load failed for scheduler %s; retrying in loop",
+                    scheduler_id,
+                    exc_info=True,
+                )
         try:
             await run_component_cycle(
                 "scheduler", scheduler_id, resources.scheduler.spread_overdue()

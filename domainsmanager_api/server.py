@@ -111,6 +111,8 @@ async def run(
     notifier_runner: BackgroundRunner = run_notifier_after_startup,
     server_factory: Callable[[uvicorn.Config], uvicorn.Server] = uvicorn.Server,
     shutdown_timeout_seconds: float = 10.0,
+    restart_backoff_seconds: float = 1.0,
+    max_restart_backoff_seconds: float = 30.0,
 ) -> None:
     """Serve HTTP and process refresh, scheduling, and notification work."""
     effective_settings = settings or get_settings()
@@ -131,17 +133,6 @@ async def run(
     background: list[asyncio.Task[None]] = []
     server_task = asyncio.create_task(server.serve())
 
-    def _log_background_exit(task: asyncio.Task[None]) -> None:
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is not None:
-            logger.error(
-                "Background component %s exited unexpectedly",
-                task.get_name(),
-                exc_info=error,
-            )
-
     def _invoke(
         runner: BackgroundRunner, default_runner: BackgroundRunner
     ) -> Awaitable[None]:
@@ -153,6 +144,49 @@ async def run(
             )
         return runner(settings=effective_settings, stop=stop)
 
+    async def _supervise(
+        name: str, runner: BackgroundRunner, default_runner: BackgroundRunner
+    ) -> None:
+        # 监督后台组件：异常退出时记录错误、标记不健康（/health/ready 返回 503）并带退避自动重拉。
+        delay = max(0.01, restart_backoff_seconds)
+        cap = max(delay, max_restart_backoff_seconds)
+        attempt = 0
+        shared_resources.background_health[name] = True
+        while not stop.is_set():
+            attempt += 1
+            if attempt > 1:
+                logger.info(
+                    "Restarting background component %s (attempt %d)",
+                    name,
+                    attempt,
+                )
+                shared_resources.background_health[name] = True
+            try:
+                await _invoke(runner, default_runner)
+                if not stop.is_set():
+                    shared_resources.background_health[name] = False
+                    logger.error(
+                        "Background component %s exited unexpectedly before shutdown; retrying in %.2fs",
+                        name,
+                        delay,
+                    )
+                else:
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                shared_resources.background_health[name] = False
+                logger.exception(
+                    "Background component %s crashed; retrying in %.2fs",
+                    name,
+                    delay,
+                )
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+                return
+            except TimeoutError:
+                delay = min(cap, delay * 2)
+
     try:
         while not server.started:
             if server_task.done():
@@ -160,18 +194,18 @@ async def run(
             await asyncio.sleep(0.01)
         background = [
             asyncio.create_task(
-                _invoke(worker_runner, run_worker_after_startup), name="worker"
+                _supervise("worker", worker_runner, run_worker_after_startup),
+                name="worker",
             ),
             asyncio.create_task(
-                _invoke(scheduler_runner, run_scheduler_after_startup),
+                _supervise("scheduler", scheduler_runner, run_scheduler_after_startup),
                 name="scheduler",
             ),
             asyncio.create_task(
-                _invoke(notifier_runner, run_notifier_after_startup), name="notifier"
+                _supervise("notifier", notifier_runner, run_notifier_after_startup),
+                name="notifier",
             ),
         ]
-        for task in background:
-            task.add_done_callback(_log_background_exit)
         await server_task
     finally:
         stop.set()
