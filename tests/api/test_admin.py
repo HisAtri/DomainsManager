@@ -163,9 +163,55 @@ async def test_admin_security_audit_events_are_filterable_and_sanitized(
         assert body["items"][0]["event_type"] == "admin.user_banned"
         assert body["items"][0]["actor_username"] == "admin"
         assert body["items"][0]["actor_user_id"] == str(admin_id)
-        assert "event_metadata" not in body["items"][0]
+        assert body["items"][0]["request_id"] == "request-secret"
+        assert body["items"][0]["event_metadata"] == {"secret": "do-not-return"}
         assert "ip_hash" not in body["items"][0]
-        assert "request_id" not in body["items"][0]
+
+        # 携带 X-Real-IP 登录失败与逃生登录失败应写入脱敏审计记录并填充 ip_hash。
+        failed_login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "NoSuchUser", "password": "wrong-password"},
+            headers={"X-Real-IP": "198.51.100.7"},
+        )
+        assert failed_login.status_code == 401
+        failed_escape = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "NoSuchUser",
+                "password": "wrong-password",
+                "escape_token": "invalid-escape-token",
+            },
+            headers={"X-Real-IP": "198.51.100.7"},
+        )
+        assert failed_escape.status_code == 422
+
+        engine = create_engine(sqlite_database(tmp_path / "admin-api.db"))
+        try:
+            async with create_session_factory(engine)() as session:
+                events = (
+                    (
+                        await session.execute(
+                            select(SecurityAuditEvent).where(
+                                SecurityAuditEvent.event_type.in_(
+                                    ("auth.login_failed", "auth.escape_login_failed")
+                                )
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+        finally:
+            await engine.dispose()
+        by_type = {event.event_type: event for event in events}
+        assert "auth.login_failed" in by_type
+        assert "auth.escape_login_failed" in by_type
+        assert by_type["auth.login_failed"].ip_hash is not None
+        assert "198.51.100.7" not in by_type["auth.login_failed"].ip_hash
+        assert (
+            by_type["auth.login_failed"].event_metadata["reason"]
+            == "invalid_credentials"
+        )
 
 
 @pytest.mark.asyncio

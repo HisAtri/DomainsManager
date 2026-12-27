@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import smtplib
+from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
 from sqlalchemy import select
@@ -65,7 +67,7 @@ from domainsmanager_application.services import (
     TokenPair,
     UsernameTakenError,
 )
-from domainsmanager_persistence.models import AppUser, GlobalSetting
+from domainsmanager_persistence.models import AppUser, GlobalSetting, SecurityAuditEvent
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -318,6 +320,21 @@ async def login(
             session, token=escape_token, username=username
         )
         if escape_row is None:
+            session.add(
+                SecurityAuditEvent(
+                    id=uuid4(),
+                    actor_user_id=None,
+                    event_type="auth.escape_login_failed",
+                    target_type="user",
+                    request_id=context.request_id,
+                    ip_hash=context.ip_hash,
+                    event_metadata={
+                        "username_normalized": username.strip().casefold()[:128]
+                    },
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
             # 逃生令牌无效、已过期、已消费或与绑定管理员不匹配时统一返回通用校验失败，避免泄露绑定账号。
             raise HTTPException(
                 status_code=422,
@@ -338,6 +355,22 @@ async def login(
     try:
         result = await auth.login(username, password, context)
     except AUTH_ERRORS as error:
+        session.add(
+            SecurityAuditEvent(
+                id=uuid4(),
+                actor_user_id=None,
+                event_type="auth.login_failed",
+                target_type="user",
+                request_id=context.request_id,
+                ip_hash=context.ip_hash,
+                event_metadata={
+                    "reason": getattr(error, "code", "validation_error"),
+                    "username_normalized": username.strip().casefold()[:128],
+                },
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
         raise_auth_error(error)
     if escape_row is not None:
         from domainsmanager_api.anti_bot_escape import finalize_escape_login
@@ -351,6 +384,20 @@ async def login(
         )
         if not consumed:
             await auth.logout(result.tokens.refresh_token, context)
+            session.add(
+                SecurityAuditEvent(
+                    id=uuid4(),
+                    actor_user_id=result.user.id,
+                    event_type="auth.escape_login_failed",
+                    target_type="user",
+                    target_id=result.user.id,
+                    request_id=context.request_id,
+                    ip_hash=context.ip_hash,
+                    event_metadata={"reason": "token_unavailable"},
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
             raise HTTPException(
                 status_code=422,
                 detail={
@@ -546,6 +593,20 @@ async def update_me(
             site_url=site_url,
             token=token,
         )
+        session.add(
+            SecurityAuditEvent(
+                id=uuid4(),
+                actor_user_id=current.user.id,
+                event_type="auth.email_verification_requested",
+                target_type="user",
+                target_id=current.user.id,
+                request_id=context.request_id,
+                ip_hash=context.ip_hash,
+                event_metadata={"source": "profile_update"},
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
         return user_response(await auth.get_user(current.user.id))
     try:
         user = await auth.update_profile(
@@ -566,10 +627,24 @@ async def update_me(
 async def confirm_email(
     body: EmailVerificationConfirmRequest,
     request: Request,
+    context: AuthContextDependency,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> EmailVerificationResponse:
     await enforce_anonymous_ip_rate_limit(request, "auth:email_confirm:ip", "expensive")
     user = await confirm_email_verification(session, body.token)
+    session.add(
+        SecurityAuditEvent(
+            id=uuid4(),
+            actor_user_id=user.id,
+            event_type="auth.email_verified",
+            target_type="user",
+            target_id=user.id,
+            request_id=context.request_id,
+            ip_hash=context.ip_hash,
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
     return EmailVerificationResponse(status="verified", email=user.email)
 
 
@@ -580,6 +655,7 @@ async def confirm_email(
 )
 async def resend_email_verification(
     current: CurrentUserDependency,
+    context: AuthContextDependency,
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: RuntimeSettingsDependency,
     resources: ResourcesDependency,
@@ -631,6 +707,20 @@ async def resend_email_verification(
         site_url=site_url,
         token=token,
     )
+    session.add(
+        SecurityAuditEvent(
+            id=uuid4(),
+            actor_user_id=user.id,
+            event_type="auth.email_verification_requested",
+            target_type="user",
+            target_id=user.id,
+            request_id=context.request_id,
+            ip_hash=context.ip_hash,
+            event_metadata={"source": "resend"},
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
     return EmailVerificationResponse(status="pending", pending_email=user.pending_email)
 
 

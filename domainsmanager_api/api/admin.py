@@ -117,7 +117,9 @@ GLOBAL_SETTING_KEY = "successful_refresh_ttl_seconds"
 )
 async def test_email(
     body: TestEmailRequest,
-    _: AdminUserDependency,
+    admin: AdminUserDependency,
+    context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
     resources: ResourcesDependency,
 ) -> TestEmailResponse:
     try:
@@ -130,6 +132,21 @@ async def test_email(
                 "message": "test email could not be sent",
             },
         ) from error
+    session.add(
+        SecurityAuditEvent(
+            id=uuid4(),
+            actor_user_id=admin.user.id,
+            event_type="admin.test_email_sent",
+            target_type="global_setting",
+            request_id=context.request_id,
+            ip_hash=context.ip_hash,
+            event_metadata={
+                "recipient_domain": str(body.email).rsplit("@", 1)[-1].lower()
+            },
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
     return TestEmailResponse()
 
 
@@ -905,6 +922,7 @@ async def create_user(
             target_type="user",
             target_id=user_id,
             request_id=context.request_id,
+            ip_hash=context.ip_hash,
             event_metadata={"role": body.role},
             occurred_at=now,
         )
@@ -1016,6 +1034,7 @@ async def update_user(
             target_type="user",
             target_id=user.id,
             request_id=context.request_id,
+            ip_hash=context.ip_hash,
             event_metadata=metadata,
             occurred_at=now,
         )
@@ -1081,6 +1100,7 @@ async def reset_user_password(
             target_type="user",
             target_id=user.id,
             request_id=context.request_id,
+            ip_hash=context.ip_hash,
             occurred_at=now,
         )
     )
@@ -1504,6 +1524,8 @@ async def list_security_audit_events(
                     if event.target_type == "domain" and event.target_id
                     else None
                 ),
+                request_id=event.request_id,
+                event_metadata=event.event_metadata or {},
                 occurred_at=event.occurred_at,
             )
             for event in events
@@ -1940,7 +1962,9 @@ async def refresh_domain_as_admin(
     domain_id: UUID,
     request: Request,
     response: Response,
-    _: AdminUserDependency,
+    admin: AdminUserDependency,
+    context: AuthContextDependency,
+    session: Annotated[AsyncSession, Depends(get_session)],
     tasks: TaskServiceDependency,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> RefreshTaskResponse:
@@ -1979,6 +2003,20 @@ async def refresh_domain_as_admin(
     response.headers["Location"] = str(
         request.url_for("getTaskAsAdmin", task_id=task.id)
     )
+    session.add(
+        SecurityAuditEvent(
+            id=uuid4(),
+            actor_user_id=admin.user.id,
+            event_type="admin.domain_refresh_requested",
+            target_type="domain",
+            target_id=domain_id,
+            request_id=context.request_id,
+            ip_hash=context.ip_hash,
+            event_metadata={"task_id": str(task.id)},
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
     return task_response(task)
 
 

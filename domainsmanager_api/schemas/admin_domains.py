@@ -106,6 +106,8 @@ class SecurityAuditEventResponse(StrictModel):
     target_type: str | None
     target_id: UUID | None
     target_name: str | None
+    request_id: str | None = None
+    event_metadata: dict[str, object] = Field(default_factory=dict)
     occurred_at: datetime
 
 

@@ -1,10 +1,12 @@
 from collections.abc import AsyncIterator
+from hashlib import sha256
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domainsmanager_api.rate_limit import extract_real_ip
 from domainsmanager_api.resources import Resources
 from domainsmanager_api.settings import Settings
 from domainsmanager_application.domains import DomainService
@@ -66,8 +68,15 @@ NotificationServiceDependency = Annotated[
 
 
 def get_auth_context(request: Request) -> AuthContext:
+    real_ip = extract_real_ip(request)
+    ip_hash = (
+        sha256(real_ip.encode("utf-8")).hexdigest()[:32]
+        if real_ip is not None
+        else None
+    )
     return AuthContext(
         request_id=request.state.request_id,
+        ip_hash=ip_hash,
         user_agent=request.headers.get("user-agent"),
     )
 
