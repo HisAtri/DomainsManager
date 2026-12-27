@@ -444,3 +444,161 @@ async def test_soft_deleted_rules_and_domains_are_skipped_by_tasks(
         assert outbox_rows == []
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_outbox_accepts_smtp_failure_outcomes_and_lease_expiry_exhaustion(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_application.notifications import NotificationDeliveryFailure
+
+    database = sqlite_database(tmp_path / "outbox-outcomes.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now, user_id, domain_id, rule_id, check_id = (
+        datetime(2026, 12, 28, tzinfo=UTC),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    outcomes = (
+        "configuration_error",
+        "auth_error",
+        "recipient_rejected",
+        "smtp_error",
+    )
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="smtp-user",
+                    username_normalized="smtp-user",
+                    password_hash="hash",
+                    email="smtp@example.test",
+                    email_verified_at=now,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="smtp-check.com",
+                    name_unicode="smtp-check.com",
+                    registrable_domain="smtp-check.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=rule_id,
+                    user_id=user_id,
+                    event_type="domain.status_changed",
+                    channel="email",
+                    channel_config={},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                DomainCheck.__table__.insert().values(
+                    id=check_id,
+                    managed_domain_id=domain_id,
+                    checked_at=now,
+                    outcome="success",
+                    changed_fields=[],
+                    is_stale=False,
+                    created_at=now,
+                )
+            )
+            for index, key in enumerate(outcomes):
+                await connection.execute(
+                    NotificationOutbox.__table__.insert().values(
+                        id=uuid4(),
+                        notification_rule_id=rule_id,
+                        managed_domain_id=domain_id,
+                        domain_check_id=check_id,
+                        deduplication_key=f"smtp:{key}",
+                        event_type="domain.status_changed",
+                        payload={
+                            "type": "domain.status_changed",
+                            "simulated_outcome": key,
+                        },
+                        status="pending",
+                        attempt_count=0,
+                        available_at=now + timedelta(seconds=index),
+                        created_at=now + timedelta(seconds=index),
+                        updated_at=now + timedelta(seconds=index),
+                    )
+                )
+            # 插入一条租约已过期且达到最大尝试次数的 running 记录，验证认领阶段能正常收口为 dead_letter。
+            await connection.execute(
+                NotificationOutbox.__table__.insert().values(
+                    id=uuid4(),
+                    notification_rule_id=rule_id,
+                    managed_domain_id=domain_id,
+                    domain_check_id=check_id,
+                    deduplication_key="smtp:expired-poison",
+                    event_type="domain.status_changed",
+                    payload={"type": "domain.status_changed"},
+                    status="running",
+                    attempt_count=5,
+                    available_at=now - timedelta(minutes=10),
+                    lease_until=now - timedelta(minutes=1),
+                    lease_owner="dead-worker",
+                    lease_token=uuid4(),
+                    created_at=now - timedelta(minutes=10),
+                    updated_at=now - timedelta(minutes=10),
+                )
+            )
+
+        async def fail_with_outcome(message: object) -> None:
+            outcome = str(message.payload["simulated_outcome"])  # type: ignore[attr-defined]
+            raise NotificationDeliveryFailure(
+                outcome, f"simulated {outcome}", retryable=False
+            )
+
+        service = NotificationOutboxService(
+            unit_of_work=factory,
+            deliver=fail_with_outcome,
+            clock=lambda: now + timedelta(seconds=10),
+            max_attempts=5,
+        )
+        for _ in outcomes:
+            assert await service.run_once("worker-1")
+
+        async with engine.connect() as connection:
+            rows = (
+                await connection.execute(
+                    select(
+                        NotificationOutbox.deduplication_key,
+                        NotificationOutbox.status,
+                        NotificationOutbox.outcome,
+                    )
+                )
+            ).all()
+        by_key = {key: (status, outcome) for key, status, outcome in rows}
+        assert by_key["smtp:expired-poison"] == (
+            "dead_letter",
+            "lease_expired_exhausted",
+        )
+        for outcome in outcomes:
+            assert by_key[f"smtp:{outcome}"] == ("dead_letter", outcome)
+    finally:
+        await engine.dispose()

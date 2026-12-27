@@ -2223,6 +2223,10 @@ const notificationDeliveryResult = (delivery: NotificationDelivery) => {
   if (delivery.outcome === "proxy_error") return "代理连接失败";
   if (delivery.outcome === "network_error") return "网络连接失败";
   if (delivery.outcome === "configuration_error") return "通知通道配置无效";
+  if (delivery.outcome === "auth_error") return "邮件服务认证失败";
+  if (delivery.outcome === "recipient_rejected") return "收件邮箱被拒收";
+  if (delivery.outcome === "smtp_error") return "邮件服务器返回错误";
+  if (delivery.outcome === "lease_expired_exhausted") return "投递超时且已达最大重试次数";
   if (delivery.outcome === "suppressed") return "按当前设置无需发送";
   if (delivery.status === "sent") return "发送成功";
   if (delivery.status === "dead_letter") return "发送失败，请检查通道配置";

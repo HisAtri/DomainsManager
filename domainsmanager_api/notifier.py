@@ -151,7 +151,7 @@ async def deliver(
         )
     if message.channel != "email" or not message.recipient_email:
         raise NotificationDeliveryFailure(
-            "config_error",
+            "configuration_error",
             "Email notification has no recipient",
             retryable=False,
         )
@@ -163,7 +163,7 @@ async def deliver(
         await asyncio.to_thread(_send_email, email_message, policies, site_name)
     except ValueError as error:
         raise NotificationDeliveryFailure(
-            "config_error",
+            "configuration_error",
             str(error) or "SMTP is not configured",
             retryable=False,
         ) from error

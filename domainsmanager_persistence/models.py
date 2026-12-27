@@ -620,7 +620,7 @@ class NotificationOutbox(TimestampMixin, Base):
             "attempt_count >= 0", name="notification_outbox_attempt_count_nonnegative"
         ),
         CheckConstraint(
-            "outcome IS NULL OR outcome IN ('success', 'redirect_rejected', 'rate_limited', 'http_error', 'network_error', 'tls_error', 'proxy_error', 'configuration_error', 'suppressed')",
+            "outcome IS NULL OR outcome IN ('success', 'redirect_rejected', 'rate_limited', 'http_error', 'network_error', 'tls_error', 'proxy_error', 'configuration_error', 'suppressed', 'auth_error', 'recipient_rejected', 'smtp_error', 'lease_expired_exhausted')",
             name="notification_outbox_valid_outcome",
         ),
         CheckConstraint(
