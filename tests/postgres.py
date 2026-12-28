@@ -13,6 +13,7 @@ from domainsmanager_persistence.db import (
 
 PROJECT_TABLES = {
     "alembic_version",
+    "anti_bot_escape_token",
     "app_user",
     "auth_refresh_token",
     "auth_session",
