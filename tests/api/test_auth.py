@@ -489,6 +489,66 @@ async def test_refresh_and_logout_reject_cross_site_origin(tmp_path: Path) -> No
 
 @pytest.mark.asyncio
 @pytest.mark.api
+async def test_refresh_and_logout_respect_sec_fetch_site_behind_host_rewrite(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={"username": "fetch-site-user", "password": "password123"},
+        )
+        assert registered.status_code == 201
+
+        for sec_fetch_site in ("cross-site", "same-site"):
+            blocked_refresh = client.post(
+                "/api/v1/auth/token/refresh",
+                headers={
+                    "Origin": "https://evil.example",
+                    "Sec-Fetch-Site": sec_fetch_site,
+                },
+            )
+            assert blocked_refresh.status_code == 403
+            assert blocked_refresh.json()["code"] == "csrf_origin_mismatch"
+
+            blocked_logout = client.post(
+                "/api/v1/auth/logout",
+                headers={
+                    "Origin": "https://evil.example",
+                    "Sec-Fetch-Site": sec_fetch_site,
+                },
+            )
+            assert blocked_logout.status_code == 403
+            assert blocked_logout.json()["code"] == "csrf_origin_mismatch"
+
+        null_origin = client.post(
+            "/api/v1/auth/token/refresh",
+            headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        )
+        assert null_origin.status_code == 403
+        assert null_origin.json()["code"] == "csrf_origin_mismatch"
+
+        proxied_refresh = client.post(
+            "/api/v1/auth/token/refresh",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert proxied_refresh.status_code == 200
+
+        proxied_logout = client.post(
+            "/api/v1/auth/logout",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert proxied_logout.status_code == 204
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
 async def test_login_rejects_oversized_anti_bot_and_escape_form_fields(
     tmp_path: Path,
 ) -> None:

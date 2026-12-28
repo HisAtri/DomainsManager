@@ -427,11 +427,21 @@ async def _verify_cookie_csrf_origin(request: Request, session: AsyncSession) ->
     """
     raw_origin = request.headers.get("origin")
     raw_referer = request.headers.get("referer")
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    request_host = (request.headers.get("host") or "").strip().lower()
     candidate = raw_origin if raw_origin is not None else raw_referer
     if not candidate:
         return
     parsed = _parse_origin(candidate)
     if parsed is None:
+        logger.warning(
+            "Rejected cookie-authenticated request with invalid origin: path=%s origin=%r referer=%r host=%r sec_fetch_site=%r",
+            request.url.path,
+            raw_origin,
+            raw_referer,
+            request_host,
+            sec_fetch_site,
+        )
         raise HTTPException(
             status_code=403,
             detail={
@@ -439,6 +449,10 @@ async def _verify_cookie_csrf_origin(request: Request, session: AsyncSession) ->
                 "message": "cross-site request origin is not allowed",
             },
         )
+    # Sec-Fetch-Site 由浏览器内核强制维护且无法跨站伪造，放行 same-origin 可避免开发代理或反代改写 Host 时误杀正常刷新/登出；
+    # cross-site 与 same-site 仍须走下方显式白名单校验。
+    if sec_fetch_site == "same-origin":
+        return
     origin_scheme, origin_host = parsed
     allowed_origins: set[tuple[str, str]] = set()
     for configured in request.app.state.settings.cors_origins:
@@ -453,9 +467,16 @@ async def _verify_cookie_csrf_origin(request: Request, session: AsyncSession) ->
         allowed_origins.add(site_origin)
     if (origin_scheme, origin_host) in allowed_origins:
         return
-    request_host = (request.headers.get("host") or "").strip().lower()
     if request_host and origin_host == request_host:
         return
+    logger.warning(
+        "Rejected cookie-authenticated request due to CSRF origin mismatch: path=%s origin=%r referer=%r host=%r sec_fetch_site=%r",
+        request.url.path,
+        raw_origin,
+        raw_referer,
+        request_host,
+        sec_fetch_site,
+    )
     raise HTTPException(
         status_code=403,
         detail={
