@@ -20,7 +20,8 @@ from domainsmanager_persistence.db import run_migrations
 
 async def create_notifier_resources(settings: Settings) -> Resources:
     await run_migrations(settings.database_config())
-    return create_resources(settings)
+    # 独立 Notifier 不对外提供 HTTP 接口，禁用 PoW 预生成池以节省 CPU 与内存。
+    return create_resources(settings, enable_pow_pool=False)
 
 
 async def run(

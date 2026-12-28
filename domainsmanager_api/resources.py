@@ -62,6 +62,7 @@ class Resources:
     pow_pool: DeterministicPowPool
     policies: RuntimePolicies = field(default_factory=RuntimePolicies)
     oauth: OAuthService | None = None
+    enable_pow_pool: bool = True
     _policies_checked_at: float = field(default=0.0, repr=False)
     _policies_fingerprint: tuple[int, int, str | None] | None = field(
         default=None, repr=False
@@ -207,7 +208,7 @@ class Resources:
         )
         self.rate_limiter.update(effective)
         self.pow_pool.configure(
-            enabled=(effective.pow_mode == "pbkdf2_sha256"),
+            enabled=(self.enable_pow_pool and effective.pow_mode == "pbkdf2_sha256"),
             difficulty=effective.pow_difficulty,
             pool_size=effective.pow_pool_size,
             refill_threshold_percent=effective.pow_pool_refill_threshold_percent,
@@ -257,7 +258,7 @@ class Resources:
         await self.engine.dispose()
 
 
-def create_resources(settings: Settings) -> Resources:
+def create_resources(settings: Settings, *, enable_pow_pool: bool = True) -> Resources:
     _ensure_auth_secrets(settings)
 
     assert settings.jwt_secret_key is not None
@@ -375,6 +376,7 @@ def create_resources(settings: Settings) -> Resources:
         rate_limiter=create_rate_limiter(settings, policies),
         pow_pool=DeterministicPowPool(settings.jwt_secret_key.get_secret_value()),
         policies=policies,
+        enable_pow_pool=enable_pow_pool,
     )
 
 

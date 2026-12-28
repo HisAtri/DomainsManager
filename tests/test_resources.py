@@ -92,3 +92,40 @@ async def test_ensure_fresh_policies_throttles_and_syncs_across_instances(
     finally:
         await worker_resources.close()
         await api_resources.close()
+
+
+@pytest.mark.asyncio
+async def test_standalone_worker_resources_disable_pow_pool(tmp_path: Path) -> None:
+    database = tmp_path / "no-pow-pool.db"
+    await run_migrations(sqlite_database(database))
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database),
+        jwt_secret_key="a" * 32,
+        refresh_token_pepper="b" * 32,
+    )
+    resources = create_resources(settings, enable_pow_pool=False)
+    try:
+        async with resources.sessions.begin() as session:
+            session.add_all(
+                [
+                    GlobalSetting(
+                        key="pow_mode",
+                        value="pbkdf2_sha256",
+                        version=1,
+                        updated_at=datetime.now(UTC),
+                    ),
+                    GlobalSetting(
+                        key="pow_pool_size",
+                        value="10",
+                        version=1,
+                        updated_at=datetime.now(UTC),
+                    ),
+                ]
+            )
+        await resources.reload_global_policies()
+        assert resources.pow_pool.size == 0
+        assert resources.pow_pool._refill_task is None
+    finally:
+        await resources.close()
