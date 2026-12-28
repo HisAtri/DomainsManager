@@ -1,5 +1,5 @@
 import * as Switch from "@radix-ui/react-switch";
-import { Code2, Copy, Cpu, Globe, KeyRound, LoaderCircle, Mail, PanelBottom, Plus, RefreshCw, Shield, Trash2, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Code2, Copy, Cpu, Globe, KeyRound, LoaderCircle, Mail, PanelBottom, Plus, RefreshCw, Shield, Trash2, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "./api";
@@ -123,12 +123,17 @@ function AntiBotEscapeControl({ onMessage }: { onMessage: (message: string, tone
   const [config, setConfig] = useState<AntiBotEscapeConfig | null>(null);
   const [targetUserId, setTargetUserId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(() => {
+    setLoadError(null);
     api.antiBotEscape().then((loaded) => {
       setConfig(loaded);
       setTargetUserId(loaded.target_user_id || loaded.admin_options[0]?.id || "");
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      // 显式展示加载失败原因并提供重试入口，避免下拉框静默留空导致管理员误以为无可选账号。
+      setLoadError(error instanceof Error ? error.message : "加载逃生入口配置失败");
+    });
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -179,6 +184,15 @@ function AntiBotEscapeControl({ onMessage }: { onMessage: (message: string, tone
   return (
     <div className="picasso-setting-subsection">
       <h3>管理员逃生登录入口</h3>
+      {loadError ? (
+        <div className="notification-warning" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span style={{ flex: 1 }}>{loadError}</span>
+          <button type="button" className="secondary" onClick={load}>
+            <RefreshCw size={14} aria-hidden="true" />重试
+          </button>
+        </div>
+      ) : null}
       <div className="picasso-setting-list">
         <div className="picasso-setting-row">
           <div className="picasso-setting-copy">
@@ -320,7 +334,13 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
       onMessage("设置已保存", "success");
     } catch (error) { onMessage(error instanceof Error ? error.message : "设置保存失败", "error"); } finally { setSaving(false); }
   };
-  return <div className="settings-route-shell picasso-settings"><aside className="settings-index" aria-label="系统设置分类"><div className="settings-index-title"><b>系统设置</b></div><nav>{groups.map((group) => { const Icon = group.icon; return <button key={group.id} className={group.id === activeGroup?.id ? "active" : ""} onClick={() => setActiveId(group.id)}><Icon size={16} aria-hidden="true" /><span>{group.title}</span></button>; })}</nav></aside><div className="settings-route-main"><header className="picasso-settings-head"><div><h1>{activeGroup?.title || "系统设置"}</h1><p>{activeGroup?.description}</p></div><div className="admin-settings-actions">{dirty && <span className="unsaved-indicator"><i />有未保存的修改</span>}<button className="primary" onClick={save} disabled={saving || !dirty}>{saving && <LoaderCircle className="spin" size={16} />}保存设置</button></div></header><section className="picasso-settings-form">{sections.map((section) => <section className="picasso-setting-section" key={section.title || "default"}>
+  const showOpenRegistrationWarning =
+    activeGroup?.id === "security" &&
+    draft.registration_enabled === true &&
+    draft.anti_bot_mode === "disabled" &&
+    draft.pow_mode === "disabled" &&
+    draft.anonymous_ip_rate_limit_enabled === false;
+  return <div className="settings-route-shell picasso-settings"><aside className="settings-index" aria-label="系统设置分类"><div className="settings-index-title"><b>系统设置</b></div><nav>{groups.map((group) => { const Icon = group.icon; return <button key={group.id} className={group.id === activeGroup?.id ? "active" : ""} onClick={() => setActiveId(group.id)}><Icon size={16} aria-hidden="true" /><span>{group.title}</span></button>; })}</nav></aside><div className="settings-route-main"><header className="picasso-settings-head"><div><h1>{activeGroup?.title || "系统设置"}</h1><p>{activeGroup?.description}</p></div><div className="admin-settings-actions">{dirty && <span className="unsaved-indicator"><i />有未保存的修改</span>}<button className="primary" onClick={save} disabled={saving || !dirty}>{saving && <LoaderCircle className="spin" size={16} />}保存设置</button></div></header><section className="picasso-settings-form">{showOpenRegistrationWarning && <div className="notification-warning" role="status"><AlertTriangle size={16} aria-hidden="true" /><span>当前已开放匿名注册，但未启用人机验证、算力验证（PoW）或匿名 IP 速率限制，建议至少开启其中一项以降低批量注册风险。</span></div>}{sections.map((section) => <section className="picasso-setting-section" key={section.title || "default"}>
     {section.title && <header className={section.enabledKey ? "oauth-provider-heading" : undefined}><h2>{section.title}</h2>{section.enabledKey && <Switch.Root className="switch" aria-label={`启用 ${section.title} 登录`} checked={Boolean(draft[section.enabledKey])} disabled={saving} onCheckedChange={(value) => change(section.enabledKey!, value)}><Switch.Thumb className="switch-thumb" /></Switch.Root>}</header>}
     {section.settings.some((setting) => RATE_LIMIT_KEYS.has(setting.key)) && <RateLimitSettings settings={section.settings} draft={draft} onChange={change} />}
     {section.settings.some((setting) => !RATE_LIMIT_KEYS.has(setting.key)) && <div className="picasso-setting-list">{section.settings.filter((setting) => !RATE_LIMIT_KEYS.has(setting.key)).map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div>}

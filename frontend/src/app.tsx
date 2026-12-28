@@ -409,7 +409,7 @@ function EmailVerificationPage() {
     }
     api.confirmEmailVerification(token).then(
       () => setMessage("邮箱验证成功，可以关闭此页面。"),
-      () => setMessage("验证链接无效或已过期，请返回系统重新发送验证邮件。"),
+      (error: unknown) => setMessage(errorText(error)),
     );
   }, []);
   return (
@@ -1403,6 +1403,7 @@ function Dashboard({
       {selected && (
         <DomainDetail
           initial={selected}
+          warningDays={warning}
           onClose={() => {
             setSelected(null);
             load();
@@ -1609,6 +1610,7 @@ function Domains({ onMessage }: { onMessage: Notify }) {
       {selected && (
         <DomainDetail
           initial={selected}
+          warningDays={warningDays}
           onClose={() => {
             setSelected(null);
             load();
@@ -1980,10 +1982,12 @@ function LookupResult({ check }: { check: Check | undefined }) {
 
 function DomainDetail({
   initial,
+  warningDays = 30,
   onClose,
   onMessage,
 }: {
   initial: Domain;
+  warningDays?: number;
   onClose: () => void;
   onMessage: Notify;
 }) {
@@ -2111,7 +2115,7 @@ function DomainDetail({
           </div>
           <div>
             <dt>剩余天数</dt>
-            <dd className={expiryClass(remainingDays)}>
+            <dd className={expiryClass(remainingDays, warningDays)}>
               {remainingDays === null ? "待获取" : remainingDays < 0 ? `已过期 ${Math.abs(remainingDays)} 天` : `${remainingDays} 天`}
             </dd>
           </div>
@@ -3805,6 +3809,8 @@ function AdminUserDetail({
 function AdminUsers({ onMessage }: { onMessage: Notify }) {
   const [data, setData] = useState<AdminUserPage | null>(null);
   const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<"" | "active" | "banned">("");
+  const [sort, setSort] = useState<"username" | "-created_at" | "-last_login_at">("username");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<AdminUser | null>(null);
   const seqRef = useRef(0);
@@ -3812,14 +3818,20 @@ function AdminUsers({ onMessage }: { onMessage: Notify }) {
   const load = useCallback(() => {
     const seq = ++seqRef.current;
     return api
-      .adminUsers({ query: query || undefined, page, page_size: 20, sort: "username" })
+      .adminUsers({
+        query: query || undefined,
+        status: status || undefined,
+        sort,
+        page,
+        page_size: 20,
+      })
       .then((result) => {
         if (seq === seqRef.current) setData(result);
       })
       .catch((error) => {
         if (seq === seqRef.current) onMessage(errorText(error), "error");
       });
-  }, [query, page, onMessage]);
+  }, [query, status, sort, page, onMessage]);
 
   useEffect(() => {
     const id = setTimeout(load, 180);
@@ -3885,7 +3897,7 @@ function AdminUsers({ onMessage }: { onMessage: Notify }) {
         </div>
       </section>
       <section className="panel data-panel">
-        <div className="list-toolbar">
+        <div className="list-toolbar admin-domain-toolbar">
           <label className="search">
             <Search size={18} />
             <input
@@ -3897,15 +3909,45 @@ function AdminUsers({ onMessage }: { onMessage: Notify }) {
               placeholder="搜索用户名或邮箱"
             />
           </label>
-          <span className="result-count">{query ? `找到 ${data?.total ?? 0} 个结果` : `共 ${data?.total ?? "—"} 位用户`}</span>
+          <SelectMenu
+            className="filter-select"
+            aria-label="用户状态"
+            value={status}
+            onChange={(value) => {
+              setPage(1);
+              setStatus(value as typeof status);
+            }}
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "active", label: "正常" },
+              { value: "banned", label: "已封禁" },
+            ]}
+          />
+          <SelectMenu
+            className="filter-select"
+            aria-label="排序"
+            value={sort}
+            onChange={(value) => {
+              setPage(1);
+              setSort(value as typeof sort);
+            }}
+            options={[
+              { value: "username", label: "用户名升序" },
+              { value: "-created_at", label: "最新创建" },
+              { value: "-last_login_at", label: "最近登录" },
+            ]}
+          />
+          <span className="result-count">
+            {query || status ? `找到 ${data?.total ?? 0} 个结果` : `共 ${data?.total ?? "—"} 位用户`}
+          </span>
         </div>
         {!data ? (
           <Loading />
         ) : !data.items.length ? (
           <EmptyState
             icon={Users}
-            title={query ? "没有匹配的用户" : "当前没有用户记录"}
-            description={query ? "请调整搜索条件后重试。" : "新注册用户会显示在这里。"}
+            title={query || status ? "没有匹配的用户" : "当前没有用户记录"}
+            description={query || status ? "请调整筛选条件后重试。" : "新注册用户会显示在这里。"}
           />
         ) : (
           <>
@@ -4729,6 +4771,9 @@ function AdminDomainDetail({
           <div className="task-inline">
             <span>刷新任务</span>
             <Status status={task.status} />
+            {task.status === "failed" && task.error && (
+              <small>{checkFailureText(task.error.code)}</small>
+            )}
             <button className="text-button" onClick={reloadResults}>
               重新加载结果
             </button>
@@ -4855,16 +4900,27 @@ function AdminDomains({ onMessage }: { onMessage: Notify }) {
   const [data, setData] = useState<AdminDomainPage | null>(null);
   const [query, setQuery] = useState("");
   const [deleted, setDeleted] = useState<"exclude" | "include" | "only">("exclude");
+  const [monitorEnabled, setMonitorEnabled] = useState<"" | "true" | "false">("");
+  const [lastOutcome, setLastOutcome] = useState("");
   const [sort, setSort] = useState("name");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<AdminDomain | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const hasFilters = Boolean(query || monitorEnabled || lastOutcome || deleted !== "exclude");
 
   const load = useCallback(() => {
     const seq = ++seqRef.current;
     return api
-      .adminDomains({ query: query || undefined, deleted, sort, page, page_size: 20 })
+      .adminDomains({
+        query: query || undefined,
+        deleted,
+        monitor_enabled: monitorEnabled || undefined,
+        last_outcome: lastOutcome || undefined,
+        sort,
+        page,
+        page_size: 20,
+      })
       .then((result) => {
         if (seq !== seqRef.current) return;
         setData(result);
@@ -4873,7 +4929,7 @@ function AdminDomains({ onMessage }: { onMessage: Notify }) {
       .catch((requestError) => {
         if (seq === seqRef.current) setError(errorText(requestError));
       });
-  }, [query, deleted, sort, page]);
+  }, [query, deleted, monitorEnabled, lastOutcome, sort, page]);
 
   useEffect(() => {
     const id = setTimeout(load, 180);
@@ -4933,6 +4989,37 @@ function AdminDomains({ onMessage }: { onMessage: Notify }) {
           />
           <SelectMenu
             className="filter-select"
+            aria-label="监控状态"
+            value={monitorEnabled}
+            onChange={(value) => {
+              setPage(1);
+              setMonitorEnabled(value as typeof monitorEnabled);
+            }}
+            options={[
+              { value: "", label: "全部监控" },
+              { value: "true", label: "已开启监控" },
+              { value: "false", label: "未开启监控" },
+            ]}
+          />
+          <SelectMenu
+            className="filter-select"
+            aria-label="最近检查结果"
+            value={lastOutcome}
+            onChange={(value) => {
+              setPage(1);
+              setLastOutcome(value);
+            }}
+            options={[
+              { value: "", label: "全部结果" },
+              { value: "success", label: "正常完成" },
+              { value: "not_found", label: "未找到记录" },
+              { value: "temporary_failure", label: "暂时失败" },
+              { value: "rate_limited", label: "触发限流" },
+              { value: "unsupported", label: "暂不支持" },
+            ]}
+          />
+          <SelectMenu
+            className="filter-select"
             aria-label="排序"
             value={sort}
             onChange={(value) => {
@@ -4946,15 +5033,15 @@ function AdminDomains({ onMessage }: { onMessage: Notify }) {
               { value: "-last_check_at", label: "最近检查" },
             ]}
           />
-          <span className="result-count">{query ? `找到 ${data?.total ?? 0} 个结果` : `共 ${data?.total ?? "—"} 个域名`}</span>
+          <span className="result-count">{hasFilters ? `找到 ${data?.total ?? 0} 个结果` : `共 ${data?.total ?? "—"} 个域名`}</span>
         </div>
         {!data ? (
           <Loading />
         ) : !data.items.length ? (
           <EmptyState
             icon={Layers}
-            title={query ? "没有匹配的域名" : "当前没有域名记录"}
-            description={query ? "请调整搜索条件后重试。" : "用户添加的域名会显示在这里。"}
+            title={hasFilters ? "没有匹配的域名" : "当前没有域名记录"}
+            description={hasFilters ? "请调整筛选条件后重试。" : "用户添加的域名会显示在这里。"}
           />
         ) : (
           <>
