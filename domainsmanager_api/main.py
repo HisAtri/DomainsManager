@@ -86,6 +86,11 @@ def create_app(
                 "when running multiple API workers."
             )
         _warn_weak_auth_secrets(effective_settings)
+        if effective_settings.refresh_cookie_samesite == "strict":
+            logger.warning(
+                "DOMAINSMANAGER_REFRESH_COOKIE_SAMESITE=strict prevents browsers from sending "
+                "the refresh cookie on cross-site OAuth link callbacks; use 'lax' or 'none' if OAuth linking is enabled."
+            )
         if effective_settings.migrate_on_startup:
             from domainsmanager_persistence.db import run_migrations
 
@@ -94,6 +99,11 @@ def create_app(
         app.state.resources = resources
         try:
             if isinstance(resources, Resources):
+                if not await resources.database_ready():
+                    logger.warning(
+                        "Database schema is not at the latest Alembic revision; "
+                        "run domainsmanager-migrate before serving traffic."
+                    )
                 await resources.rate_limiter.start()
                 await resources.reload_global_policies()
             if (

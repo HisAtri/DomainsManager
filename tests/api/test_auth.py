@@ -489,6 +489,26 @@ async def test_refresh_and_logout_reject_cross_site_origin(tmp_path: Path) -> No
 
 @pytest.mark.asyncio
 @pytest.mark.api
+async def test_login_rejects_oversized_anti_bot_and_escape_form_fields(
+    tmp_path: Path,
+) -> None:
+    client = await make_client(tmp_path)
+    with client:
+        for field, value in (
+            ("captcha_token", "a" * 2049),
+            ("captcha_answer", "a" * 33),
+            ("turnstile_token", "a" * 4097),
+            ("escape_token", "a" * 257),
+        ):
+            response = client.post(
+                "/api/v1/auth/login",
+                data={"username": "admin", "password": "password123", field: value},
+            )
+            assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
 async def test_default_bootstrap_admin_logs_random_password_once(
     tmp_path: Path,
 ) -> None:

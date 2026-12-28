@@ -441,3 +441,111 @@ async def test_email_change_preserves_verified_state_clears_pending_and_enforces
         assert cleared.status_code == 200
         assert cleared.json()["email"] is None
         assert cleared.json()["pending_email"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_email_confirmation_rejects_banned_user_and_disallowed_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from domainsmanager_api.main import create_app
+    from domainsmanager_api.settings import Settings
+    from tests.database import seed_global_settings
+
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(email: str, link: str, _sessions) -> None:
+        sent.append((email, link))
+
+    monkeypatch.setattr(
+        "domainsmanager_api.api.auth.send_verification_email", fake_send
+    )
+    database = tmp_path / "ev-ban-allow.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(
+        db_config,
+        registration_enabled=True,
+        email_verification_enabled=True,
+        site_url="https://domains.example.com",
+        email_domain_allowlist="@allowed.com",
+    )
+    client = TestClient(
+        create_app(
+            Settings(
+                _env_file=None,
+                database_type="sqlite",
+                database_path=str(database),
+                jwt_secret_key="a" * 32,
+                refresh_token_pepper="b" * 32,
+                bootstrap_admin_username="admin",
+                bootstrap_admin_password="password123",
+            )
+        )
+    )
+    with client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "ban-ev-user",
+                "password": "password123",
+                "email": "user@allowed.com",
+            },
+        )
+        assert reg.status_code == 201
+        user_id = reg.json()["user"]["id"]
+        token = sent[-1][1].split("#token=", 1)[1]
+
+        admin = client.post(
+            "/api/v1/auth/login",
+            data={"username": "admin", "password": "password123"},
+        )
+        admin_headers = {
+            "Authorization": f"Bearer {admin.json()['tokens']['access_token']}"
+        }
+        assert (
+            client.post(
+                f"/api/v1/admin/users/{user_id}/ban",
+                headers=admin_headers,
+                json={"reason": "test ban"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/email-verifications/confirm", json={"token": token}
+            ).status_code
+            == 422
+        )
+
+        # 解封后收紧白名单，旧链接也应被拦截。
+        assert (
+            client.post(
+                f"/api/v1/admin/users/{user_id}/unban", headers=admin_headers
+            ).status_code
+            == 200
+        )
+        settings_rows = client.get(
+            "/api/v1/admin/settings", headers=admin_headers
+        ).json()
+        allow_ver = next(
+            row["version"]
+            for row in settings_rows
+            if row["key"] == "email_domain_allowlist"
+        )
+        assert (
+            client.put(
+                "/api/v1/admin/settings/email_domain_allowlist",
+                headers={**admin_headers, "If-Match": str(allow_ver)},
+                json={"value": "@corp.com"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/email-verifications/confirm", json={"token": token}
+            ).status_code
+            == 422
+        )

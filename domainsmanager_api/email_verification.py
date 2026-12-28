@@ -186,7 +186,13 @@ async def confirm(session: AsyncSession, token: str) -> AppUser:
     # replacement message was requested.  The matching replacement timestamp
     # above distinguishes that legacy invalidation from a successful use.  It
     # is safe to recover only while the exact same address remains pending.
-    if user is None or user.pending_email != row.email:
+    # 仅允许未封禁的活跃账号完成邮箱确认，并复核当前邮箱域名白名单以防旧链接绕过策略变更。
+    if (
+        user is None
+        or not user.is_active
+        or user.banned_at is not None
+        or user.pending_email != row.email
+    ):
         raise HTTPException(
             status_code=422,
             detail={
@@ -194,6 +200,11 @@ async def confirm(session: AsyncSession, token: str) -> AppUser:
                 "message": "verification link is no longer valid",
             },
         )
+    allowlist_value = await session.scalar(
+        select(GlobalSetting.value).where(GlobalSetting.key == "email_domain_allowlist")
+    )
+    if allowlist_value:
+        validate_allowlist(row.email, allowlist_value)
     user.email, user.pending_email, user.email_verified_at, user.updated_at = (
         row.email,
         None,

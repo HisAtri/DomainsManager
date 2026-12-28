@@ -168,5 +168,35 @@ async def test_startup_warns_on_default_or_short_auth_secrets(tmp_path) -> None:
         with TestClient(create_app(strong_settings)):
             pass
         assert [r.getMessage() for r in captured if r.levelno == logging.WARNING] == []
+
+        # SameSite=Strict 与未迁移数据库均应在启动日志输出 WARNING 提醒。
+        strict_settings = Settings(
+            _env_file=None,
+            database_type="sqlite",
+            database_path=str(tmp_path / "unmigrated.db"),
+            jwt_secret_key="a" * 32,
+            refresh_token_pepper="b" * 32,
+            refresh_cookie_samesite="strict",
+        )
+        # 跳过空库默认管理员建号（表不存在会报错），仅验证 lifespan 早期诊断警告逻辑。
+        from unittest.mock import AsyncMock, Mock
+
+        from domainsmanager_api.resources import Resources
+
+        fake_resources = Mock(spec=Resources)
+        fake_resources.database_ready = AsyncMock(return_value=False)
+        fake_resources.rate_limiter = Mock(start=AsyncMock(), close=AsyncMock())
+        fake_resources.reload_global_policies = AsyncMock()
+        fake_resources.auth = Mock(bootstrap_default_admin=AsyncMock(return_value=None))
+        fake_resources.close = AsyncMock()
+        with TestClient(
+            create_app(strict_settings, resource_factory=lambda _: fake_resources)
+        ):
+            pass
+        diag_messages = [
+            r.getMessage() for r in captured if r.levelno == logging.WARNING
+        ]
+        assert any("SAMESITE=strict" in m for m in diag_messages)
+        assert any("domainsmanager-migrate" in m for m in diag_messages)
     finally:
         bootstrap_logger.removeHandler(handler)

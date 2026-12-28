@@ -295,10 +295,10 @@ async def login(
     username: str = Form(min_length=1, max_length=320),
     password: str = Form(min_length=1, max_length=256),
     scope: str = Form(default=""),
-    captcha_token: str | None = Form(default=None),
-    captcha_answer: str | None = Form(default=None),
-    turnstile_token: str | None = Form(default=None),
-    escape_token: str | None = Form(default=None),
+    captcha_token: str | None = Form(default=None, max_length=2048),
+    captcha_answer: str | None = Form(default=None, max_length=32),
+    turnstile_token: str | None = Form(default=None, max_length=4096),
+    escape_token: str | None = Form(default=None, max_length=256),
 ) -> AuthResultResponse:
     del scope
     # 开启匿名 IP 限流时优先按 X-Real-IP 拦截随机撞库与伪造验证令牌转发；默认仍按规范化用户名隔离限流。
