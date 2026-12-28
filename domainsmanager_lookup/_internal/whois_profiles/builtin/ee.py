@@ -11,7 +11,10 @@ from domainsmanager_lookup._internal.whois_profiles.query import StandardWhoisQu
 class EeWhoisParser(KeyValueWhoisParser):
     def _read_fields(self, body: str) -> dict[str, list[str]]:
         # name、changed 等字段在多个段落重复，按段读取才能避免误用联系人信息。
-        sections = re.split(r"(?m)^([^\n:]+):\s*$", body)
+        # 仅空行后的独立标题是段头，空值字段不能截断当前段。
+        sections = re.split(
+            r"(?m)(?:\A|(?<=\n)[ \t]*\r?\n)([^\r\n:]+):[ \t]*\r?$", body
+        )
         values: dict[str, list[str]] = {}
         for index in range(1, len(sections) - 1, 2):
             section = sections[index].strip().casefold()

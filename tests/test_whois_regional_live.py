@@ -152,6 +152,8 @@ status: ok (paid and in zone)
 registered: 2010-08-10 16:43:38 +03:00
 changed: 2025-05-29 09:38:39 +03:00
 expire: 2030-02-05
+outzone:
+delete:
 
 Registrant:
 name: Example registrant
@@ -159,11 +161,13 @@ changed: 2024-01-01 10:00:00 +02:00
 
 Registrar:
 name: Zone Media OÜ
+phone:
 url: http://www.zone.ee
 changed: 2020-07-01 13:55:58 +03:00
 
 Name servers:
 nserver: b.tld.ee
+empty:
 nserver: c.tld.ee
 changed: 2019-11-07 12:33:55 +02:00
 """,
