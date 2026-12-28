@@ -68,7 +68,7 @@ button, input { font: inherit; } button { border: 0; cursor: pointer; } button:d
 .notification-dialog .form-error { margin: 16px 0 -7px; }
 
 /* Destructive actions use accessible in-app dialogs instead of blocking browser prompts. */
-.overlay { z-index: 50; backdrop-filter: blur(2px); }
+.overlay { z-index: 50; }
 .dialog { z-index: 51; }
 .action-dialog { width: min(460px, calc(100vw - 32px)); }
 .action-dialog-heading { display: flex; align-items: flex-start; gap: 13px; padding-right: 28px; }
@@ -342,7 +342,8 @@ button, input { font: inherit; } button { border: 0; cursor: pointer; } button:d
   --dm-ok-text: var(--color-emerald-700);
   --dm-ok-bg: var(--color-emerald-50);
   --dm-on-accent: var(--color-white);
-  --dm-overlay: color-mix(in srgb, var(--color-slate-950) 79%, transparent);
+  /* 使用适度半透明遮罩而非过深不透明度，便于在弹窗打开时仍能看清背景上下文 */
+  --dm-overlay: color-mix(in srgb, var(--color-slate-950) 40%, transparent);
   --dm-shadow: color-mix(in srgb, var(--color-slate-900) 12%, transparent);
   --dm-shadow-strong: color-mix(in srgb, var(--color-slate-950) 50%, transparent);
   --dm-switch: var(--color-slate-300);
@@ -384,7 +385,8 @@ button, input { font: inherit; } button { border: 0; cursor: pointer; } button:d
   --dm-ok-text: var(--color-emerald-300);
   --dm-ok-bg: var(--color-emerald-950);
   --dm-on-accent: var(--color-white);
-  --dm-overlay: color-mix(in srgb, var(--color-slate-950) 79%, transparent);
+  /* 深色模式下适当提高遮罩不透明度以保持弹窗层级清晰，同时保留背景可读性 */
+  --dm-overlay: color-mix(in srgb, var(--color-slate-950) 55%, transparent);
   --dm-shadow: color-mix(in srgb, var(--color-slate-950) 40%, transparent);
   --dm-shadow-strong: color-mix(in srgb, var(--color-black) 55%, transparent);
   --dm-switch: var(--color-slate-600);
@@ -474,7 +476,8 @@ tbody tr:hover { background: var(--dm-soft); }
   border-color: var(--dm-accent); box-shadow: 0 0 0 3px var(--dm-focus);
 }
 
-.overlay, .drawer-backdrop, .mobile-nav-layer { background: var(--dm-overlay); backdrop-filter: blur(4px); }
+/* 遮罩层统一采用纯透明度蒙版而非高斯模糊，避免背景内容无法阅读 */
+.overlay, .drawer-backdrop, .mobile-nav-layer { background: var(--dm-overlay); }
 .dialog, .drawer, .auth-card, .mobile-nav-drawer { border-color: var(--dm-border); color: var(--dm-text-soft); background: var(--dm-surface); box-shadow: 0 24px 70px var(--dm-shadow-strong); }
 .dialog h2, .drawer h2, .auth-card h1, .detail-summary b, .check-card b { color: var(--dm-text); }
 .dialog p, .eyebrow, .detail-summary span, .check-card span, .check-card p { color: var(--dm-muted); }
