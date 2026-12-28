@@ -285,8 +285,9 @@ async def issue_pow_challenge(
     """下发绑定操作类型与 128-bit 随机 ID 的 ALTCHA 工作量证明挑战。"""
     await enforce_anonymous_ip_rate_limit(request, "anti_bot:pow:ip", "normal")
     # 复用 Resources 的节流指纹策略缓存，避免每次请求执行 5 次串行 DB SELECT。
+    # PoW 属于独立速率限制层，不再依赖 anti_bot_mode 是否开启。
     policies = await request.app.state.resources.ensure_fresh_policies()
-    if policies.anti_bot_mode == "disabled" or policies.pow_mode == "disabled":
+    if policies.pow_mode == "disabled":
         raise HTTPException(404)
 
     pool: DeterministicPowPool = request.app.state.resources.pow_pool

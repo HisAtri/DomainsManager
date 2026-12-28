@@ -1030,22 +1030,29 @@ function AuthScreen({
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
   const canRegister = siteConfig.registration_enabled;
   const showRegister = register && canRegister;
-  const turnstilePowEnabled = siteConfig.anti_bot_mode === "turnstile" && siteConfig.pow_mode !== "disabled";
-  // Turnstile 且开启 PoW 时并行计算前置算力证明；关闭 PoW 时不加载相关脚本。
+  // PoW 作为独立速率限制层：在关闭人机验证或使用 Turnstile 时直接保护登录/注册；
+  // 图形验证码模式下取图接口已校验 captcha PoW，避免重复计算两次。
+  const authPowEnabled = siteConfig.pow_mode !== "disabled" && siteConfig.anti_bot_mode !== "image_captcha";
   const pow = usePowChallenge({
     operation: showRegister ? "register" : "login",
-    enabled: turnstilePowEnabled,
+    enabled: authPowEnabled,
     active: true,
   });
   const challengeReady =
-    siteConfig.anti_bot_mode === "disabled" ||
+    (siteConfig.anti_bot_mode === "disabled" && pow.ready) ||
     (siteConfig.anti_bot_mode === "image_captcha" && Boolean(captcha)) ||
     (siteConfig.anti_bot_mode === "turnstile" && Boolean(turnstileToken) && pow.ready);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!challengeReady) {
-      setError(siteConfig.anti_bot_mode === "turnstile" ? "请完成人机校验" : "请完成图形验证码");
+      setError(
+        siteConfig.anti_bot_mode === "turnstile"
+          ? "请完成人机校验"
+          : siteConfig.anti_bot_mode === "image_captcha"
+            ? "请完成图形验证码"
+            : "请等待安全校验完成",
+      );
       return;
     }
     const data = new FormData(event.currentTarget);
@@ -1082,8 +1089,8 @@ function AuthScreen({
       if (siteConfig.anti_bot_mode === "turnstile") {
         setTurnstileToken(null);
         setTurnstileGeneration((value) => value + 1);
-        if (turnstilePowEnabled) pow.retry();
       }
+      if (authPowEnabled) pow.retry();
     } finally {
       setBusy(false);
     }
@@ -1129,6 +1136,9 @@ function AuthScreen({
               minLength={6}
             />
           </label>
+          {siteConfig.anti_bot_mode === "disabled" && authPowEnabled && pow.state !== "verified" && (
+            <PowStatus state={pow.state} onRetry={pow.retry} />
+          )}
           {siteConfig.anti_bot_mode === "image_captcha" && (
             <ImageCaptcha
               operation={showRegister ? "register" : "login"}
@@ -1144,7 +1154,7 @@ function AuthScreen({
                 action={showRegister ? "register" : "login"}
                 onChange={setTurnstileToken}
               />
-              {turnstilePowEnabled && pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
+              {authPowEnabled && pow.state !== "verified" && <PowStatus state={pow.state} onRetry={pow.retry} />}
             </>
           )}
           {error && <div className="form-error">{error}</div>}
@@ -1736,8 +1746,8 @@ function AddDomain({
   const [error, setError] = useState<string | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
-  // 仅在启用反机器人且 PoW 方式不为关闭时才加载并计算前置 PoW。
-  const powEnabled = siteConfig.anti_bot_mode !== "disabled" && siteConfig.pow_mode !== "disabled";
+  // PoW 作为独立速率限制层，仅由 pow_mode 控制。
+  const powEnabled = siteConfig.pow_mode !== "disabled";
   const pow = usePowChallenge({
     operation: "create_domain",
     enabled: powEnabled,
@@ -1811,7 +1821,7 @@ function AddDomain({
                 <Switch.Thumb className="switch-thumb" />
               </Switch.Root>
             </label>
-            {siteConfig.anti_bot_mode === "image_captcha" && powEnabled && <PowStatus state={pow.state} onRetry={pow.retry} />}
+            {siteConfig.anti_bot_mode !== "turnstile" && powEnabled && <PowStatus state={pow.state} onRetry={pow.retry} />}
             {siteConfig.anti_bot_mode === "turnstile" && (
               <>
                 <TurnstileChallenge
@@ -2053,7 +2063,7 @@ function DomainDetail({
     setRefreshMode(force ? "force" : "normal");
     try {
       let payload: string | undefined;
-      if (siteConfig.anti_bot_mode !== "disabled" && siteConfig.pow_mode !== "disabled") {
+      if (siteConfig.pow_mode !== "disabled") {
         setPowSolving(true);
         payload = await solvePow("refresh_domain", controller.signal);
         if (controller.signal.aborted) return;

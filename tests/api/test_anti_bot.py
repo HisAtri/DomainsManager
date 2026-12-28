@@ -69,6 +69,11 @@ def enable_pow(
                     "version": versions["anti_bot_mode"],
                 },
                 {
+                    "key": "pow_mode",
+                    "value": "pbkdf2_sha256",
+                    "version": versions["pow_mode"],
+                },
+                {
                     "key": "pow_difficulty",
                     "value": "easy",
                     "version": versions["pow_difficulty"],
@@ -95,6 +100,11 @@ def enable_turnstile(
                     "key": "anti_bot_mode",
                     "value": "turnstile",
                     "version": versions["anti_bot_mode"],
+                },
+                {
+                    "key": "pow_mode",
+                    "value": "pbkdf2_sha256",
+                    "version": versions["pow_mode"],
                 },
                 {
                     "key": "pow_difficulty",
@@ -792,3 +802,129 @@ async def test_image_captcha_token_is_consumed_on_wrong_answer(tmp_path: Path) -
             },
         )
         assert replayed.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_pow_works_independently_when_anti_bot_mode_is_disabled(
+    tmp_path: Path,
+) -> None:
+    """PoW 作为独立速率限制层，在 anti_bot_mode=disabled 时仍生效，且逃生入口豁免 PoW。"""
+    client = await make_client(tmp_path)
+    with client:
+        admin = admin_headers(client)
+        # 默认情况下 anti_bot_mode 与 pow_mode 均为 disabled，PoW 接口返回 404。
+        assert client.get("/api/v1/anti-bot/pow?operation=login").status_code == 404
+
+        settings = client.get("/api/v1/admin/settings", headers=admin).json()
+        versions = {item["key"]: item["version"] for item in settings}
+        saved = client.put(
+            "/api/v1/admin/settings",
+            headers=admin,
+            json={
+                "settings": [
+                    {
+                        "key": "pow_mode",
+                        "value": "pbkdf2_sha256",
+                        "version": versions["pow_mode"],
+                    },
+                    {
+                        "key": "pow_difficulty",
+                        "value": "easy",
+                        "version": versions["pow_difficulty"],
+                    },
+                ]
+            },
+        )
+        assert saved.status_code == 200
+
+        # 关闭人机验证时，仅开启 PoW 仍开放挑战接口并强制校验登录/注册/新增/刷新域名。
+        assert client.get("/api/v1/anti-bot/pow?operation=login").status_code == 200
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                data={"username": "pow-admin", "password": "123456"},
+            ).status_code
+            == 422
+        )
+        login_ok = client.post(
+            "/api/v1/auth/login",
+            data={"username": "pow-admin", "password": "123456"},
+            headers={"X-PoW-Payload": solve_pow(client, "login")},
+        )
+        assert login_ok.status_code == 200
+        member_headers = {
+            "Authorization": f"Bearer {login_ok.json()['tokens']['access_token']}"
+        }
+        assert (
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "pow-only-reg", "password": "password123"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/v1/auth/register",
+                json={"username": "pow-only-reg", "password": "password123"},
+                headers={"X-PoW-Payload": solve_pow(client, "register")},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/v1/domains",
+                json={"name": "pow-only.com", "monitor_enabled": False},
+                headers=member_headers,
+            ).status_code
+            == 422
+        )
+        created = client.post(
+            "/api/v1/domains",
+            json={"name": "pow-only.com", "monitor_enabled": False},
+            headers={
+                **member_headers,
+                "X-PoW-Payload": solve_pow(client, "create_domain"),
+            },
+        )
+        assert created.status_code == 201
+        domain_id = created.json()["domain"]["id"]
+        assert (
+            client.post(
+                f"/api/v1/domains/{domain_id}/refresh",
+                json={"force_refresh": False},
+                headers={**member_headers, "Idempotency-Key": "pow-only-refresh-1"},
+            ).status_code
+            == 422
+        )
+        refreshed = client.post(
+            f"/api/v1/domains/{domain_id}/refresh",
+            json={"force_refresh": False},
+            headers={
+                **member_headers,
+                "Idempotency-Key": "pow-only-refresh-2",
+                "X-PoW-Payload": solve_pow(client, "refresh_domain"),
+            },
+        )
+        assert refreshed.status_code == 202
+
+        # 管理员逃生入口仍豁免 PoW 校验。
+        escape = client.put(
+            "/api/v1/admin/settings/anti-bot-escape",
+            headers=admin,
+            json={
+                "target_user_id": login_ok.json()["user"]["id"],
+                "regenerate": True,
+            },
+        )
+        assert escape.status_code == 200
+        escape_token = escape.json()["path"].rsplit("/", 1)[-1]
+        escaped_login = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "pow-admin",
+                "password": "123456",
+                "escape_token": escape_token,
+            },
+        )
+        assert escaped_login.status_code == 200

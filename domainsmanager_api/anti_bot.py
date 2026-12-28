@@ -139,6 +139,8 @@ async def verify(
     policies = await request.app.state.resources.ensure_fresh_policies()
     mode = policies.anti_bot_mode
     if mode == "disabled":
+        # PoW 属于独立速率限制层；即使关闭人机验证，开启 pow_mode 时仍须校验前置算力证明。
+        await verify_pow(request, session, operation)
         return
     rate_limiter = request.app.state.resources.rate_limiter
     if mode == "image_captcha":

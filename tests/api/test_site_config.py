@@ -275,16 +275,16 @@ def test_site_config_etag_changes_for_anti_bot_and_email_verification(
         fourth = client.get("/api/v1/site/config", headers={"If-None-Match": etag_3})
         assert fourth.status_code == 200
         assert fourth.json()["email_verification_enabled"] is True
-        assert fourth.json()["pow_mode"] == "pbkdf2_sha256"
+        assert fourth.json()["pow_mode"] == "disabled"
         etag_4 = fourth.headers["ETag"]
 
         updated_pow = client.put(
             "/api/v1/admin/settings/pow_mode",
-            json={"value": "disabled"},
+            json={"value": "pbkdf2_sha256"},
             headers={**headers, "If-Match": "0"},
         )
         assert updated_pow.status_code == 200
         fifth = client.get("/api/v1/site/config", headers={"If-None-Match": etag_4})
         assert fifth.status_code == 200
-        assert fifth.json()["pow_mode"] == "disabled"
+        assert fifth.json()["pow_mode"] == "pbkdf2_sha256"
         assert fifth.headers["ETag"] != etag_4

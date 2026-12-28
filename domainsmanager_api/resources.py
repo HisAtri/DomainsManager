@@ -207,10 +207,7 @@ class Resources:
         )
         self.rate_limiter.update(effective)
         self.pow_pool.configure(
-            enabled=(
-                effective.anti_bot_mode != "disabled"
-                and effective.pow_mode == "pbkdf2_sha256"
-            ),
+            enabled=(effective.pow_mode == "pbkdf2_sha256"),
             difficulty=effective.pow_difficulty,
             pool_size=effective.pow_pool_size,
             refill_threshold_percent=effective.pow_pool_refill_threshold_percent,

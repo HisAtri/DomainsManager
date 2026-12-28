@@ -9,7 +9,7 @@ export const defaultSiteConfig: PublicSiteConfig = {
   smtp_enabled: true,
   email_verification_enabled: false,
   anti_bot_mode: "disabled",
-  pow_mode: "pbkdf2_sha256",
+  pow_mode: "disabled",
   turnstile_site_key: "",
   site_name: "DomainsManager",
   site_url: "",

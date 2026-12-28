@@ -257,6 +257,7 @@ async def test_opt_in_x_real_ip_anonymous_rate_limiting(
         expensive_rate_limit_attempts=2,
         anonymous_ip_rate_limit_enabled=True,
         anti_bot_mode="turnstile",
+        pow_mode="pbkdf2_sha256",
         pow_difficulty="easy",
         turnstile_site_key="site-key",
         turnstile_secret_key="secret-key",

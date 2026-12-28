@@ -20,7 +20,7 @@ class RuntimePolicies(BaseModel):
     captcha_rotate: bool = True
     captcha_offset: bool = True
     captcha_warp: bool = True
-    pow_mode: Literal["disabled", "pbkdf2_sha256"] = "pbkdf2_sha256"
+    pow_mode: Literal["disabled", "pbkdf2_sha256"] = "disabled"
     pow_difficulty: Literal["easy", "medium", "hard"] = "medium"
     pow_pool_size: int = Field(default=1000, ge=0, le=50_000)
     pow_pool_refill_threshold_percent: int = Field(default=60, ge=0, le=100)
