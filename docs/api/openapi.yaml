@@ -60,6 +60,8 @@ paths:
     get:
       tags: [Notifications]
       operationId: listNotificationRules
+      parameters:
+        - { name: domain_id, in: query, schema: { type: string, format: uuid } }
       responses:
         '200':
           description: Notification rules

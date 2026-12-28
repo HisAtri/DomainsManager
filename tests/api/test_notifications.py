@@ -216,3 +216,102 @@ async def test_notification_rule_rejects_extra_fields_and_null_required_fields(
                 ).status_code
                 == 422
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_notification_rule_list_filters_by_domain_id(tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    database = tmp_path / "notifications-filter.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database),
+        jwt_secret_key="x" * 32,
+        refresh_token_pepper="y" * 32,
+    )
+    with TestClient(create_app(settings)) as client:
+        owner = client.post(
+            "/api/v1/auth/register",
+            json={"username": "filter-owner", "password": "123456"},
+        )
+        owner_headers = {
+            "Authorization": f"Bearer {owner.json()['tokens']['access_token']}"
+        }
+        other = client.post(
+            "/api/v1/auth/register",
+            json={"username": "filter-other", "password": "123456"},
+        )
+        other_headers = {
+            "Authorization": f"Bearer {other.json()['tokens']['access_token']}"
+        }
+        domain_a_resp = client.post(
+            "/api/v1/domains", json={"name": "alpha.com"}, headers=owner_headers
+        )
+        assert domain_a_resp.status_code == 201
+        domain_a = domain_a_resp.json()["domain"]
+        domain_b_resp = client.post(
+            "/api/v1/domains", json={"name": "beta.com"}, headers=owner_headers
+        )
+        assert domain_b_resp.status_code == 201
+        domain_b = domain_b_resp.json()["domain"]
+        other_domain_resp = client.post(
+            "/api/v1/domains", json={"name": "other.com"}, headers=other_headers
+        )
+        assert other_domain_resp.status_code == 201
+        other_domain = other_domain_resp.json()["domain"]
+
+        rule_a = client.post(
+            "/api/v1/notification-rules",
+            json={
+                "domain_id": domain_a["id"],
+                "event_type": "domain.status_changed",
+                "channel": "email",
+            },
+            headers=owner_headers,
+        ).json()
+        rule_b = client.post(
+            "/api/v1/notification-rules",
+            json={
+                "domain_id": domain_b["id"],
+                "event_type": "domain.status_changed",
+                "channel": "email",
+            },
+            headers=owner_headers,
+        ).json()
+        rule_global = client.post(
+            "/api/v1/notification-rules",
+            json={
+                "event_type": "domain.status_changed",
+                "channel": "email",
+            },
+            headers=owner_headers,
+        ).json()
+
+        filtered = client.get(
+            "/api/v1/notification-rules",
+            params={"domain_id": domain_a["id"]},
+            headers=owner_headers,
+        )
+        assert filtered.status_code == 200
+        assert [item["id"] for item in filtered.json()] == [rule_a["id"]]
+        assert rule_b["id"] not in [item["id"] for item in filtered.json()]
+        assert rule_global["id"] not in [item["id"] for item in filtered.json()]
+
+        missing = client.get(
+            "/api/v1/notification-rules",
+            params={"domain_id": str(uuid4())},
+            headers=owner_headers,
+        )
+        assert missing.status_code == 404
+
+        foreign = client.get(
+            "/api/v1/notification-rules",
+            params={"domain_id": other_domain["id"]},
+            headers=owner_headers,
+        )
+        assert foreign.status_code == 404

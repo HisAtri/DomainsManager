@@ -128,9 +128,17 @@ def validate_rule(
     operation_id="listNotificationRules",
 )
 async def list_rules(
-    current: CurrentUserDependency, notifications: NotificationServiceDependency
+    current: CurrentUserDependency,
+    notifications: NotificationServiceDependency,
+    domain_id: UUID | None = None,
 ) -> list[NotificationRuleResponse]:
-    return [response(item) for item in await notifications.list(current.user.id)]
+    try:
+        items = await notifications.list(current.user.id, domain_id)
+    except DomainError as error:
+        raise HTTPException(
+            status_code=404, detail={"code": error.code, "message": str(error)}
+        ) from error
+    return [response(item) for item in items]
 
 
 @router.post(

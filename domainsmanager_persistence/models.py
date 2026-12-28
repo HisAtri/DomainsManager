@@ -261,6 +261,10 @@ class ManagedDomain(TimestampMixin, Base):
             sqlite_where=text("deleted_at IS NULL"),
         ),
         CheckConstraint("version >= 1", name="managed_domain_version_positive"),
+        CheckConstraint(
+            "expiration_status IN ('active', 'grace_period', 'expired', 'released', 'unknown')",
+            name="managed_domain_expiration_status_valid",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -337,10 +341,12 @@ class DomainRefreshTask(TimestampMixin, Base):
             postgresql_where=text("status IN ('queued', 'running')"),
             sqlite_where=text("status IN ('queued', 'running')"),
         ),
+        # 历史迁移 0f4c2a9d8b71 与 f1a2b3c4d5e6 在 PG 上已产生双重前缀约束名，按规范保持只读不再重写。
         CheckConstraint(
             "origin IN ('manual', 'scheduled', 'monitor_enabled', 'backfill')",
             name="domain_refresh_task_valid_origin",
         ),
+        CheckConstraint("max_attempts >= 1", name="max_attempts_positive"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
