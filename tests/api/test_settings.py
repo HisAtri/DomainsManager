@@ -83,6 +83,14 @@ def test_runtime_policies_defaults_and_validation() -> None:
     with pytest.raises(ValidationError, match="HTTP or SOCKS5"):
         RuntimePolicies(webhook_proxy_url="https://proxy.example:443")
 
+    assert policies.dns_upstreams == ""
+    valid_dns = RuntimePolicies(
+        dns_upstreams="https://1.1.1.1/dns-query\ntls://dns.google\nudp://9.9.9.9"
+    )
+    assert "https://1.1.1.1/dns-query" in valid_dns.dns_upstreams
+    with pytest.raises(ValidationError, match="udp://"):
+        RuntimePolicies(dns_upstreams="1.1.1.1")
+
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
@@ -200,3 +208,58 @@ async def test_startup_warns_on_default_or_short_auth_secrets(tmp_path) -> None:
         assert any("domainsmanager-migrate" in m for m in diag_messages)
     finally:
         bootstrap_logger.removeHandler(handler)
+
+
+@pytest.mark.api
+@pytest.mark.asyncio
+async def test_admin_dns_upstreams_setting_validation_and_live_reload(
+    tmp_path,
+) -> None:
+    from unittest.mock import Mock
+
+    from tests.api.test_tasks import make_client
+
+    client = await make_client(tmp_path)
+    with client:
+        login = client.post(
+            "/api/v1/auth/login",
+            data={"username": "task-admin", "password": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.json()['tokens']['access_token']}"}
+        resources = client.app.state.resources
+        spy = Mock(wraps=resources.lookup.configure_dns_upstreams)
+        resources.lookup.configure_dns_upstreams = spy
+
+        listing = client.get("/api/v1/admin/settings", headers=headers)
+        assert listing.status_code == 200
+        item = next(x for x in listing.json() if x["key"] == "dns_upstreams")
+        assert item["value"] == ""
+        assert item["editor"] == "textarea"
+
+        value = "https://1.1.1.1/dns-query\ntls://dns.google\nudp://9.9.9.9"
+        updated = client.put(
+            "/api/v1/admin/settings/dns_upstreams",
+            json={"value": value},
+            headers={**headers, "If-Match": str(item["version"])},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["value"] == value
+        assert resources.policies.dns_upstreams == value
+        spy.assert_called_with(value)
+
+        invalid = client.put(
+            "/api/v1/admin/settings/dns_upstreams",
+            json={"value": "1.1.1.1"},
+            headers={**headers, "If-Match": str(updated.json()["version"])},
+        )
+        assert invalid.status_code == 422
+
+        cleared = client.put(
+            "/api/v1/admin/settings/dns_upstreams",
+            json={"value": ""},
+            headers={**headers, "If-Match": str(updated.json()["version"])},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["value"] == ""
+        assert resources.policies.dns_upstreams == ""
+        spy.assert_called_with("")

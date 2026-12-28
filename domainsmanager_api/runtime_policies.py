@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from domainsmanager_lookup import parse_dns_upstreams
+
 
 class RuntimePolicies(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -36,6 +38,7 @@ class RuntimePolicies(BaseModel):
     anonymous_ip_rate_limit_enabled: bool = False
     check_interval_seconds: int = Field(default=604_800, ge=1)
     successful_refresh_ttl_seconds: int = Field(default=1_800, ge=0)
+    dns_upstreams: str = ""
     task_lease_seconds: int = Field(default=120, ge=1)
     task_max_attempts: int = Field(default=5, ge=1)
     task_retry_base_seconds: int = Field(default=60, ge=0)
@@ -80,4 +83,5 @@ class RuntimePolicies(BaseModel):
                 raise ValueError("webhook_proxy_url must be an HTTP or SOCKS5 URL")
             if proxy.fragment:
                 raise ValueError("webhook_proxy_url must not contain a fragment")
+        parse_dns_upstreams(self.dns_upstreams)
         return self

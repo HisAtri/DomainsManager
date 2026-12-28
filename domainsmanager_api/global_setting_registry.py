@@ -325,6 +325,16 @@ GLOBAL_SETTINGS = (
         2_592_000,
         unit="秒",
     ),
+    GlobalSettingDefinition(
+        "dns_upstreams",
+        "域名监控",
+        "公共 DNS 服务器",
+        "用于查询 DNSSEC（DS）与父区委派 NS。每行一个地址，支持 udp://、tcp://、tls://、https://，按顺序故障转移；留空则使用运行环境默认 DNS。",
+        "string",
+        live=True,
+        editor="textarea",
+        placeholder="https://1.1.1.1/dns-query\ntls://8.8.8.8\nudp://9.9.9.9",
+    ),
     integer(
         "task_lease_seconds",
         "刷新任务",

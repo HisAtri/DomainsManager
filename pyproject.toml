@@ -12,6 +12,7 @@ dependencies = [
     "altcha>=2.1.0",
     "captcha>=0.7.1",
     "cryptography>=46.0.0",
+    "dnspython>=2.7.0",
     "httpx[socks]>=0.28.1",
     "idna>=3.18",
     "pydantic>=2.13.4",

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 
+import dns.exception
 import httpx
 
 from domainsmanager_lookup._internal.cache.base import (
@@ -14,9 +15,12 @@ from domainsmanager_lookup._internal.cache.memory import (
     MemoryRegistryEndpointCache,
 )
 from domainsmanager_lookup._internal.clients.base import (
+    DnsEnrichmentClient,
     EndpointProvider,
     RegistryLookupClient,
 )
+from domainsmanager_lookup._internal.clients.dns import DnspythonClient
+from domainsmanager_lookup._internal.clients.dns_config import parse_dns_upstreams
 from domainsmanager_lookup._internal.clients.iana import IanaClient
 from domainsmanager_lookup._internal.clients.rdap import RdapClient
 from domainsmanager_lookup._internal.clients.whois import WhoisClient
@@ -62,6 +66,7 @@ class DomainLookupService:
         protocol_order: tuple[LookupProtocol, ...] = ("rdap", "whois"),
         clock: Callable[[], datetime] | None = None,
         endpoint_gate: EndpointRequestGate | None = None,
+        dns_client: DnsEnrichmentClient | None = None,
     ) -> None:
         self._responses = response_cache or MemoryDomainResponseCache()
         self._endpoints = endpoint_cache or MemoryRegistryEndpointCache()
@@ -96,6 +101,17 @@ class DomainLookupService:
         self._protocol_order = protocol_order
         self._clock = clock or (lambda: datetime.now(UTC))
         self._endpoint_gate = endpoint_gate
+        # 仅在默认生产装配（未注入自定义 clients）时自动启用真实 DNS 客户端，
+        # 避免影响离线单元测试中注入 fake clients 的既有调用方。
+        self._dns_client: DnsEnrichmentClient | None = (
+            dns_client
+            if dns_client is not None
+            else (
+                DnspythonClient(http_client=self._owned_http_client)
+                if clients is None
+                else None
+            )
+        )
         rdap_client = self._clients.get("rdap")
         if isinstance(rdap_client, RdapClient) and endpoint_gate is not None:
             rdap_client.endpoint_gate = endpoint_gate
@@ -252,7 +268,14 @@ class DomainLookupService:
             retry_after=min(retry_times) if retry_times else None,
         )
 
+    def configure_dns_upstreams(self, raw: str) -> None:
+        if self._dns_client is None:
+            return
+        self._dns_client.configure_upstreams(parse_dns_upstreams(raw))
+
     async def close(self) -> None:
+        if isinstance(self._dns_client, DnspythonClient):
+            await self._dns_client.close()
         if self._owned_http_client is not None:
             await self._owned_http_client.aclose()
             self._owned_http_client = None
@@ -308,8 +331,58 @@ class DomainLookupService:
         force_refresh: bool = False,
     ) -> tuple[DomainInfo, RawLookupResponse | None]:
         if protocol == "rdap":
-            return await self._enrich_rdap(domain, info, force_refresh=force_refresh)
-        return self._with_expiration_status(info), None
+            info, registrar_response = await self._enrich_rdap(
+                domain, info, force_refresh=force_refresh
+            )
+        else:
+            info, registrar_response = self._with_expiration_status(info), None
+        if info.expiration_status != "released" and self._dns_client is not None:
+            info = await self._enrich_dns(domain, info, force_refresh=force_refresh)
+        return info, registrar_response
+
+    async def _enrich_dns(
+        self,
+        domain: NormalizedDomain,
+        info: DomainInfo,
+        *,
+        force_refresh: bool = False,
+    ) -> DomainInfo:
+        """按 fail-open 原则补全父区 DNSSEC（DS）与缺失的原始委派 NS。"""
+        assert self._dns_client is not None
+        updates: dict[str, object] = {}
+
+        try:
+            dnssec_enabled = await self._dns_client.query_dnssec_delegation(
+                domain, force_refresh=force_refresh
+            )
+        except (
+            OSError,
+            TimeoutError,
+            httpx.HTTPError,
+            dns.exception.DNSException,
+            ValueError,
+        ):
+            dnssec_enabled = None
+        if isinstance(dnssec_enabled, bool):
+            updates["dnssec"] = DNSSECInfo(enabled=dnssec_enabled)
+
+        if not info.nameservers:
+            try:
+                delegation_ns = await self._dns_client.query_delegation_nameservers(
+                    domain, force_refresh=force_refresh
+                )
+            except (
+                OSError,
+                TimeoutError,
+                httpx.HTTPError,
+                dns.exception.DNSException,
+                ValueError,
+            ):
+                delegation_ns = []
+            if delegation_ns:
+                updates["nameservers"] = delegation_ns
+
+        return info.model_copy(update=updates) if updates else info
 
     async def _enrich_rdap(
         self,

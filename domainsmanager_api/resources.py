@@ -217,6 +217,7 @@ class Resources:
             base=timedelta(seconds=effective.task_retry_base_seconds),
             maximum=timedelta(seconds=effective.task_retry_max_seconds),
         )
+        self.lookup.configure_dns_upstreams(effective.dns_upstreams)
         return effective
 
     def _load_expected_migration_heads(self) -> set[str]:
@@ -300,6 +301,7 @@ def create_resources(settings: Settings, *, enable_pow_pool: bool = True) -> Res
         base=timedelta(seconds=policies.task_retry_base_seconds),
         maximum=timedelta(seconds=policies.task_retry_max_seconds),
     )
+    lookup.configure_dns_upstreams(policies.dns_upstreams)
     unit_of_work = SqlAlchemyUnitOfWorkFactory(sessions)
     auth = AuthService(
         unit_of_work=unit_of_work,

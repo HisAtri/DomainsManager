@@ -100,6 +100,9 @@ class DomainLookup:
             gate.retry_base = base
             gate.retry_max = maximum
 
+    def configure_dns_upstreams(self, raw: str) -> None:
+        self._service.configure_dns_upstreams(raw)
+
     async def close(self) -> None:
         await self._service.close()
 

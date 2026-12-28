@@ -124,6 +124,7 @@ async def test_lookup_empty_input_returns_empty_list() -> None:
 @pytest.mark.contract
 def test_root_exports_are_explicit_and_internal_types_are_hidden() -> None:
     assert domainsmanager_lookup.__all__ == [
+        "DnsUpstream",
         "DomainIdentity",
         "DomainLookup",
         "DomainLookupError",
@@ -132,6 +133,7 @@ def test_root_exports_are_explicit_and_internal_types_are_hidden() -> None:
         "LookupErrorCode",
         "LookupOptions",
         "LookupOutcome",
+        "parse_dns_upstreams",
     ]
     assert not hasattr(domainsmanager_lookup, "RawLookupResponse")
     assert not hasattr(domainsmanager_lookup, "RdapClient")
