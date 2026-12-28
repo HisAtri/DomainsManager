@@ -445,8 +445,8 @@ async def test_scheduler_enqueues_expiration_warnings_independent_of_refresh_int
             clock=lambda: now,
             policy=SchedulerPolicy(check_interval=timedelta(days=7), batch_size=50),
         )
-        # 无需触发刷新任务，但应生成 1 条到期预警 Outbox
-        assert await scheduler.run_once() == 0
+        # 无需触发刷新任务，但应生成 1 条到期预警 Outbox，返回值需计入预警数以触发周期日志与继续消化积压。
+        assert await scheduler.run_once() == 1
         # 重复运行应幂等去重，不再新增
         assert await scheduler.run_once() == 0
 

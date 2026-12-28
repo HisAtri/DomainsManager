@@ -92,4 +92,4 @@ class DomainSchedulerService:
             )
             if domains or warnings:
                 await uow.commit()
-        return len(domains)
+        return len(domains) + warnings

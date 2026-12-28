@@ -822,23 +822,31 @@ class SqlAlchemyTaskRepository:
             return 0
         max_days = max(int(rule.days_before or 0) for rule in rules)
         horizon = now + timedelta(days=max_days)
-        user_ids = {rule.user_id for rule in rules}
-        domains = (
-            (
-                await self._session.execute(
-                    select(ManagedDomain).where(
-                        ManagedDomain.user_id.in_(user_ids),
-                        ManagedDomain.deleted_at.is_(None),
-                        ManagedDomain.monitor_enabled.is_(True),
-                        ManagedDomain.expiration_status.in_(("active", "grace_period")),
-                        ManagedDomain.registrar_expires_at.is_not(None),
-                        ManagedDomain.registrar_expires_at <= horizon,
+        # 按 500 分片查询用户域名，避免 SQLite 超过单次 IN 绑定变量上限（999）。
+        user_ids = list({rule.user_id for rule in rules})
+        domains: list[ManagedDomain] = []
+        chunk_size = 500
+        for start in range(0, len(user_ids), chunk_size):
+            batch_users = user_ids[start : start + chunk_size]
+            batch_domains = (
+                (
+                    await self._session.execute(
+                        select(ManagedDomain).where(
+                            ManagedDomain.user_id.in_(batch_users),
+                            ManagedDomain.deleted_at.is_(None),
+                            ManagedDomain.monitor_enabled.is_(True),
+                            ManagedDomain.expiration_status.in_(
+                                ("active", "grace_period")
+                            ),
+                            ManagedDomain.registrar_expires_at.is_not(None),
+                            ManagedDomain.registrar_expires_at <= horizon,
+                        )
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
+            domains.extend(batch_domains)
         if not domains:
             return 0
         domains_by_user: dict[UUID, list[ManagedDomain]] = {}
