@@ -16,6 +16,7 @@ from domainsmanager_lookup._internal.whois_profiles.builtin import (
     create_dk_profile,
     create_do_profile,
     create_edu_profile,
+    create_ee_profile,
     create_eu_profile,
     create_fr_profile,
     create_gg_profile,
@@ -45,6 +46,9 @@ from domainsmanager_lookup._internal.whois_profiles.builtin import (
     create_tw_profile,
     create_us_profile,
     create_ws_profile,
+)
+from domainsmanager_lookup._internal.whois_profiles.builtin.regional import (
+    create_regional_profiles,
 )
 from domainsmanager_lookup._internal.whois_profiles.registry import WhoisProfileRegistry
 
@@ -89,6 +93,7 @@ def build_default_whois_registry() -> WhoisProfileRegistry:
         create_il_profile,
         create_ae_profile,
         create_sa_profile,
+        create_ee_profile,
         create_edu_profile,
         create_gg_profile,
         create_ac_profile,
@@ -98,6 +103,8 @@ def build_default_whois_registry() -> WhoisProfileRegistry:
         create_ws_profile,
     ):
         registry.register(factory())
+    for profile in create_regional_profiles():
+        registry.register(profile)
     return registry
 
 

@@ -12,6 +12,7 @@
 - **IANA RDAP Bootstrap**：`https://data.iana.org/rdap/dns.json`（发布时间：`2026-12-02T20:00:03Z`）
 - **WHOIS 服务器来源**：统一通过项目自身的 `IanaWhoisClient` 直接查询 `whois.iana.org:43` 的 `refer:` 字段获取，**不采用**系统 `whois` CLI 的静态内置表（多个 ccTLD 注册局已迁移服务器，例如 `.dk` → `whois.punktum.dk`、`.tr` → `whois.trabis.gov.tr`、`.ie` → `whois.weare.ie`、`.nz` → `whois.irs.net.nz`、`.vc`/`.gi` → `whois.identitydigital.services`）。
 - **可用性实测**：2026-12-26 对全部 IANA 登记的 WHOIS 主机执行 DNS 解析 + TCP 43 连通性 + 协议查询实测（单主机串行防限流，超时 8s 并对瞬时超时/重置自动重试一次）。
+- **本轮复测**：2026-12-28 直接查询十一个新增 ASCII 后缀的注册记录；`.ee` 初次查询超时，随后复测取得注册与未注册报文；`.澳門` 已取得注册及未注册响应。统计以本轮结果修正，历史耗时仍为 2026-12-26 测量值。
 - **相关文档**：开发新 Profile 请参阅 [ccTLD WHOIS Profile 扩展指南](./whois-profiles.md) 与 [基于 IANA WHOIS 的注册局端点发现设计](./iana-whois-endpoint-discovery-design.md)。
 
 ## 全量总览
@@ -19,8 +20,8 @@
 | 类别 | TLD 数量 | 构成说明 |
 | --- | ---: | --- |
 | **1. RDAP 全覆盖** | **1205** | 1123 个 Active gTLD + 82 个 Active ccTLD（76 ASCII + 6 IDN）；其中 9 个 ccTLD 同时配有 WHOIS Profile 降级 |
-| **2. 已做 WHOIS 支持（无 RDAP）** | **58** | 36 个 ASCII TLD（含 `.edu`）+ 22 个 IDN ccTLD（加上 9 个 RDAP 重叠 ccTLD，项目共内置 **44 个 Profile / 67 个 TLD / 69 个注册后缀**） |
-| **3. 需要 WHOIS 支持** | **102** | 79 个 ASCII ccTLD + 23 个 IDN ccTLD；实测：**72 可用**、**3 受限/异常**、**27 暂时不可用** |
+| **2. 已做 WHOIS 支持（无 RDAP）** | **70** | 47 个 ASCII TLD（含 `.edu`）+ 23 个 IDN ccTLD（加上 9 个 RDAP 重叠 ccTLD，项目共内置 **55 个 Profile / 79 个 TLD / 81 个注册后缀**） |
+| **3. 需要 WHOIS 支持** | **90** | 68 个 ASCII ccTLD + 22 个 IDN ccTLD；实测：**60 可用**、**3 受限/异常**、**27 暂时不可用** |
 | **4. 无法支持（无 RDAP 且无 WHOIS）** | **69** | 58 个 ASCII ccTLD + 10 个 IDN ccTLD + 1 个 gTLD（`.mil`） |
 | **合计（可注册类 Active TLD）** | **1434** | 另有 1 个 Special Use（`.arpa`）及 9 个非活跃 ccTLD（`Eligible`/`Retired`）不计入 |
 
@@ -49,12 +50,24 @@
 
 ## 二、已做 WHOIS 支持的 TLD
 
-注册入口位于 [`domainsmanager_lookup/_internal/whois_profiles/defaults.py`](../domainsmanager_lookup/_internal/whois_profiles/defaults.py)，当前共内置 **44 个 Profile**（覆盖 **67 个 TLD / 69 个注册后缀**）。
+注册入口位于 [`domainsmanager_lookup/_internal/whois_profiles/defaults.py`](../domainsmanager_lookup/_internal/whois_profiles/defaults.py)，当前共内置 **55 个 Profile**（覆盖 **79 个 TLD / 81 个注册后缀**）。
 
-### 2.1 无 RDAP、依赖 WHOIS 的 TLD（58 个：36 ASCII + 22 IDN）
+### 2.1 无 RDAP、依赖 WHOIS 的 TLD（70 个：47 ASCII + 23 IDN）
 
 | TLD | 命中 Profile | IANA 权威 WHOIS 服务器 | 实测状态 | 实测说明 | Profile 实现 |
 | --- | --- | --- | --- | --- | --- |
+| `.lv` | `lv` | `whois.nic.lv` | ✅ 可用 | 注册记录及空闲状态已实测；不把 WHOIS 数据更新时间当作域名更新时间 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.bg` | `bg` | `whois.register.bg` | ✅ 可用 | 已实测注册记录、空闲状态及名称服务器段 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.mo` | `mo` | `whois.monic.mo` | ✅ 可用 | 已实测注册记录、未注册响应及名称服务器段 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `xn--mix891f`（.澳門） | `mo`（复用） | `whois.monic.mo` | ✅ 可用 | 已实测注册及未注册响应；优先读取 Punycode 域名 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.md` | `md` | `whois.nic.md` | ✅ 可用 | 已实测注册记录及未注册响应 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.ci` | `ci` | `whois.nic.ci` | ✅ 可用 | 已实测注册记录及未注册响应 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.mk` | `mk` | `whois.marnet.mk` | ✅ 可用 | 已实测注册记录及未注册响应 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.mc` | `mc` | `whois.nic.mc` | ✅ 可用 | 已实测注册记录及未注册响应 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.bo` | `bo` | `whois.nic.bo` | ✅ 可用 | 已实测注册记录；空闲域名响应含糊，归为未知 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.sm` | `sm` | `whois.nic.sm` | ✅ 可用 | 已实测注册记录及未注册响应 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.tc` | `tc` | `whois.nic.tc` | ✅ 可用 | 已实测注册记录及未注册响应 | [`regional.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/regional.py) |
+| `.ee` | `ee` | `whois.tld.ee` | ✅ 可用 | 复测取得注册记录及未注册响应；初次查询超时 | [`ee.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/ee.py) |
 | `.ac` | `ac` | `whois.nic.ac` | ✅ 可用 | 实测响应正常（457ms） | [`ac.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/ac.py) |
 | `.ae` | `ae` | `whois.aeda.net.ae` | ✅ 可用 | 实测响应正常（344ms） | [`ae.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/ae.py) |
 | `.at` | `at` | `whois.nic.at` | ✅ 可用 | 实测响应正常（527ms） | [`at.py`](../domainsmanager_lookup/_internal/whois_profiles/builtin/at.py) |
@@ -130,7 +143,7 @@
 
 ---
 
-## 三、需要 WHOIS 支持的 TLD（共 102 个）
+## 三、需要 WHOIS 支持的 TLD（共 90 个）
 
 以下 TLD 均**尚不支持 RDAP**、**项目未实现 Profile**，且在 `whois.iana.org` 中登记了权威 `refer:` WHOIS 服务器。
 表格按 **常见/通用程度与业务价值** 分为 P0～P3 四个梯队排序，并附上实测可用性。
@@ -148,44 +161,38 @@
 | 4 | `.ro` | `whois.rotld.ro` | ⏳ 暂时不可用 | 实测 DNS 解析超时（6s），建议复测 |
 | 5 | `.li` | `whois.nic.li` | ⚠️ 接入受限 | 43 端口明确拒绝公开查询（SWITCH 要求使用 Web WHOIS） |
 
-### 3.2 P1 — 重要区域 ccTLD 与常见替代后缀（30 个）
+### 3.2 P1 — 重要区域 ccTLD 与常见替代后缀（24 个）
 
 下一阶段优先扩展目标（已完成中文/俄语/欧盟同源 IDN 及 `.su` 的快速复用）。
 
 | 序号 | TLD | IANA 权威 WHOIS 服务器 | 实测状态 | 备注 / 实测详情 |
 | ---: | --- | --- | --- | --- |
-| 1 | `.ee` | `whois.tld.ee` | ✅ 可用 | 实测响应正常（1761ms） |
-| 2 | `.lt` | `whois.domreg.lt` | ✅ 可用 | 实测响应正常（851ms） |
-| 3 | `.lv` | `whois.nic.lv` | ✅ 可用 | 实测响应正常（924ms） |
-| 4 | `.bg` | `whois.register.bg` | ✅ 可用 | 实测响应正常（559ms） |
-| 5 | `.hr` | `whois.dns.hr` | ✅ 可用 | 实测响应正常（1201ms） |
-| 6 | `.rs` | `whois.rnids.rs` | ✅ 可用 | 实测响应正常（881ms） |
-| 7 | `.lu` | `whois.dns.lu` | ✅ 可用 | 实测响应正常（561ms） |
-| 8 | `.by` | `whois.cctld.by` | ✅ 可用 | 实测响应正常（1033ms） |
-| 9 | `.kz` | `whois.nic.kz` | ✅ 可用 | 实测响应正常（844ms） |
-| 10 | `.pe` | `kero.yachay.pe` | ✅ 可用 | 实测响应正常（1642ms） |
-| 11 | `.uy` | `whois.nic.org.uy` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 12 | `.ve` | `whois.nic.ve` | ✅ 可用 | 实测响应正常（2161ms） |
-| 13 | `.pk` | `whois.pknic.net.pk` | ✅ 可用 | 实测响应正常（620ms） |
-| 14 | `.ir` | `whois.nic.ir` | ✅ 可用 | 实测响应正常（1091ms） |
-| 15 | `.ma` | `whois.registre.ma` | ✅ 可用 | 实测响应正常（1063ms） |
-| 16 | `.tn` | `whois.ati.tn` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 17 | `.qa` | `whois.registry.qa` | ✅ 可用 | 实测响应正常（1242ms） |
-| 18 | `.om` | `whois.registry.om` | ✅ 可用 | 实测响应正常（353ms） |
-| 19 | `.jo` | `whois.nic.net.jo` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 20 | `.mo` | `whois.monic.mo` | ✅ 可用 | 实测响应正常（634ms） |
-| 21 | `.ag` | `whois.nic.ag` | ⏳ 暂时不可用 | 实测 `whois.nic.ag` DNS 解析失败（NXDOMAIN） |
-| 22 | `.la` | `whois.nic.la` | ✅ 可用 | 实测响应正常（1227ms） |
-| 23 | `.vc` | `whois.identitydigital.services` | ✅ 可用 | 已迁移至 `whois.identitydigital.services`（旧工具常内置 `whois2.afilias-grs.net`）；实测响应正常（406ms） |
-| 24 | `.tk` | `whois.dot.tk` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 25 | `.gi` | `whois.identitydigital.services` | ✅ 可用 | 已迁移至 `whois.identitydigital.services`（旧工具常内置 `whois2.afilias-grs.net`）；实测响应正常（457ms） |
-| 26 | `.mn` | `whois.nic.mn` | ✅ 可用 | 实测响应正常（1728ms） |
-| 27 | `.sx` | `whois.sx` | ✅ 可用 | 实测响应正常（745ms） |
-| 28 | `.tc` | `whois.nic.tc` | ✅ 可用 | 实测响应正常（1233ms） |
-| 29 | `.gl` | `whois.nic.gl` | ✅ 可用 | 实测响应正常（877ms） |
-| 30 | `xn--mix891f`（.澳門） | `whois.monic.mo` | ✅ 可用 | `.澳門`，与 `.mo` 共用 `whois.monic.mo`；实测响应正常（138ms） |
+| 1 | `.lt` | `whois.domreg.lt` | ✅ 可用 | 实测响应正常（851ms） |
+| 2 | `.hr` | `whois.dns.hr` | ✅ 可用 | 实测响应正常（1201ms） |
+| 3 | `.rs` | `whois.rnids.rs` | ✅ 可用 | 实测响应正常（881ms） |
+| 4 | `.lu` | `whois.dns.lu` | ✅ 可用 | 实测响应正常（561ms） |
+| 5 | `.by` | `whois.cctld.by` | ✅ 可用 | 实测响应正常（1033ms） |
+| 6 | `.kz` | `whois.nic.kz` | ✅ 可用 | 实测响应正常（844ms） |
+| 7 | `.pe` | `kero.yachay.pe` | ✅ 可用 | 实测响应正常（1642ms） |
+| 8 | `.uy` | `whois.nic.org.uy` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 9 | `.ve` | `whois.nic.ve` | ✅ 可用 | 实测响应正常（2161ms） |
+| 10 | `.pk` | `whois.pknic.net.pk` | ✅ 可用 | 实测响应正常（620ms） |
+| 11 | `.ir` | `whois.nic.ir` | ✅ 可用 | 实测响应正常（1091ms） |
+| 12 | `.ma` | `whois.registre.ma` | ✅ 可用 | 实测响应正常（1063ms） |
+| 13 | `.tn` | `whois.ati.tn` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 14 | `.qa` | `whois.registry.qa` | ✅ 可用 | 实测响应正常（1242ms） |
+| 15 | `.om` | `whois.registry.om` | ✅ 可用 | 实测响应正常（353ms） |
+| 16 | `.jo` | `whois.nic.net.jo` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 17 | `.ag` | `whois.nic.ag` | ⏳ 暂时不可用 | 实测 `whois.nic.ag` DNS 解析失败（NXDOMAIN） |
+| 18 | `.la` | `whois.nic.la` | ✅ 可用 | 实测响应正常（1227ms） |
+| 19 | `.vc` | `whois.identitydigital.services` | ✅ 可用 | 已迁移至 `whois.identitydigital.services`（旧工具常内置 `whois2.afilias-grs.net`）；实测响应正常（406ms） |
+| 20 | `.tk` | `whois.dot.tk` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 21 | `.gi` | `whois.identitydigital.services` | ✅ 可用 | 已迁移至 `whois.identitydigital.services`（旧工具常内置 `whois2.afilias-grs.net`）；实测响应正常（457ms） |
+| 22 | `.mn` | `whois.nic.mn` | ✅ 可用 | 实测响应正常（1728ms） |
+| 23 | `.sx` | `whois.sx` | ✅ 可用 | 实测响应正常（745ms） |
+| 24 | `.gl` | `whois.nic.gl` | ✅ 可用 | 实测响应正常（877ms） |
 
-### 3.3 P2 — 中等常见区域 ccTLD（45 个）
+### 3.3 P2 — 中等常见区域 ccTLD（39 个）
 
 具有公开 WHOIS 服务器的其余区域性 ASCII ccTLD。
 
@@ -193,49 +200,43 @@
 | ---: | --- | --- | --- | --- |
 | 1 | `.am` | `whois.amnic.net` | ✅ 可用 | 实测响应正常（611ms） |
 | 2 | `.ge` | `whois.nic.ge` | ✅ 可用 | 实测响应正常（997ms） |
-| 3 | `.md` | `whois.nic.md` | ✅ 可用 | 实测响应正常（796ms） |
-| 4 | `.mk` | `whois.marnet.mk` | ✅ 可用 | 实测响应正常（1255ms） |
-| 5 | `.mc` | `whois.nic.mc` | ✅ 可用 | 实测响应正常（671ms） |
-| 6 | `.sm` | `whois.nic.sm` | ✅ 可用 | 实测响应正常（1294ms） |
-| 7 | `.ax` | `whois.ax` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 8 | `.bo` | `whois.nic.bo` | ✅ 可用 | 实测响应正常（831ms） |
-| 9 | `.dm` | `whois.dmdomains.dm` | ✅ 可用 | 实测响应正常（990ms） |
-| 10 | `.aw` | `whois.nic.aw` | ✅ 可用 | 实测响应正常（483ms） |
-| 11 | `.bd` | `whois.btcl.net.bd` | ⚠️ 服务异常 | 43 端口连通但返回 `Error: Invalid API response` |
-| 12 | `.bn` | `whois.bnnic.bn` | ✅ 可用 | 实测响应正常（226ms） |
-| 13 | `.mm` | `whois.registry.gov.mm` | ✅ 可用 | 实测响应正常（455ms） |
-| 14 | `.dz` | `whois.nic.dz` | ✅ 可用 | 实测响应正常（1155ms） |
-| 15 | `.iq` | `whois.cmc.iq` | ⏳ 暂时不可用 | 实测 `whois.cmc.iq` DNS 解析失败（NXDOMAIN） |
-| 16 | `.sy` | `whois.tld.sy` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 17 | `.af` | `whois.nic.af` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 18 | `.gh` | `whois.nic.gh` | ✅ 可用 | 实测响应正常（1018ms） |
-| 19 | `.ug` | `whois.co.ug` | ✅ 可用 | 实测响应正常（1111ms） |
-| 20 | `.bw` | `whois.nic.net.bw` | ✅ 可用 | 实测响应正常（1016ms） |
-| 21 | `.mz` | `whois.nic.mz` | ✅ 可用 | 实测响应正常（1776ms） |
-| 22 | `.ci` | `whois.nic.ci` | ✅ 可用 | 实测响应正常（855ms） |
-| 23 | `.bf` | `whois.registre.bf` | ✅ 可用 | 实测响应正常（986ms） |
-| 24 | `.bj` | `whois.nic.bj` | ✅ 可用 | 实测响应正常（1120ms） |
-| 25 | `.mr` | `whois.nic.mr` | ✅ 可用 | 实测响应正常（2779ms） |
-| 26 | `.mw` | `whois.nic.mw` | ✅ 可用 | 实测响应正常（2630ms） |
-| 27 | `.ls` | `whois.nic.ls` | ✅ 可用 | 实测响应正常（1409ms） |
-| 28 | `.so` | `whois.nic.so` | ✅ 可用 | 实测响应正常（733ms） |
-| 29 | `.st` | `whois.nic.st` | ✅ 可用 | 实测响应正常（917ms） |
-| 30 | `.tg` | `whois.nic.tg` | ✅ 可用 | 实测响应正常（1592ms） |
-| 31 | `.bi` | `whois1.nic.bi` | ✅ 可用 | 实测响应正常（802ms） |
-| 32 | `.gn` | `whois.ande.gov.gn` | ✅ 可用 | 实测响应正常（2113ms） |
-| 33 | `.td` | `whois.nic.td` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 34 | `.cf` | `whois.dot.cf` | ⏳ 暂时不可用 | TCP 43 端口连接被拒绝 |
-| 35 | `.gq` | `whois.dominio.gq` | ✅ 可用 | 实测响应正常（1814ms） |
-| 36 | `.nc` | `whois.nc` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 37 | `.pf` | `whois.registry.pf` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 38 | `.gp` | `whois.nic.gp` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 39 | `.vu` | `whois.dnrs.vu` | ✅ 可用 | 实测响应正常（574ms） |
-| 40 | `.sb` | `whois.nic.net.sb` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 41 | `.ki` | `whois.nic.ki` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 42 | `.kn` | `whois.nic.kn` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 43 | `.tl` | `whois.nic.tl` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
-| 44 | `.tm` | `whois.nic.tm` | ✅ 可用 | 实测响应正常（1509ms） |
-| 45 | `.hm` | `whois.registry.hm` | ⏳ 暂时不可用 | TCP 43 端口连接被拒绝 |
+| 3 | `.ax` | `whois.ax` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 4 | `.dm` | `whois.dmdomains.dm` | ✅ 可用 | 实测响应正常（990ms） |
+| 5 | `.aw` | `whois.nic.aw` | ✅ 可用 | 实测响应正常（483ms） |
+| 6 | `.bd` | `whois.btcl.net.bd` | ⚠️ 服务异常 | 43 端口连通但返回 `Error: Invalid API response` |
+| 7 | `.bn` | `whois.bnnic.bn` | ✅ 可用 | 实测响应正常（226ms） |
+| 8 | `.mm` | `whois.registry.gov.mm` | ✅ 可用 | 实测响应正常（455ms） |
+| 9 | `.dz` | `whois.nic.dz` | ✅ 可用 | 实测响应正常（1155ms） |
+| 10 | `.iq` | `whois.cmc.iq` | ⏳ 暂时不可用 | 实测 `whois.cmc.iq` DNS 解析失败（NXDOMAIN） |
+| 11 | `.sy` | `whois.tld.sy` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 12 | `.af` | `whois.nic.af` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 13 | `.gh` | `whois.nic.gh` | ✅ 可用 | 实测响应正常（1018ms） |
+| 14 | `.ug` | `whois.co.ug` | ✅ 可用 | 实测响应正常（1111ms） |
+| 15 | `.bw` | `whois.nic.net.bw` | ✅ 可用 | 实测响应正常（1016ms） |
+| 16 | `.mz` | `whois.nic.mz` | ✅ 可用 | 实测响应正常（1776ms） |
+| 17 | `.bf` | `whois.registre.bf` | ✅ 可用 | 实测响应正常（986ms） |
+| 18 | `.bj` | `whois.nic.bj` | ✅ 可用 | 实测响应正常（1120ms） |
+| 19 | `.mr` | `whois.nic.mr` | ✅ 可用 | 实测响应正常（2779ms） |
+| 20 | `.mw` | `whois.nic.mw` | ✅ 可用 | 实测响应正常（2630ms） |
+| 21 | `.ls` | `whois.nic.ls` | ✅ 可用 | 实测响应正常（1409ms） |
+| 22 | `.so` | `whois.nic.so` | ✅ 可用 | 实测响应正常（733ms） |
+| 23 | `.st` | `whois.nic.st` | ✅ 可用 | 实测响应正常（917ms） |
+| 24 | `.tg` | `whois.nic.tg` | ✅ 可用 | 实测响应正常（1592ms） |
+| 25 | `.bi` | `whois1.nic.bi` | ✅ 可用 | 实测响应正常（802ms） |
+| 26 | `.gn` | `whois.ande.gov.gn` | ✅ 可用 | 实测响应正常（2113ms） |
+| 27 | `.td` | `whois.nic.td` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 28 | `.cf` | `whois.dot.cf` | ⏳ 暂时不可用 | TCP 43 端口连接被拒绝 |
+| 29 | `.gq` | `whois.dominio.gq` | ✅ 可用 | 实测响应正常（1814ms） |
+| 30 | `.nc` | `whois.nc` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 31 | `.pf` | `whois.registry.pf` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 32 | `.gp` | `whois.nic.gp` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 33 | `.vu` | `whois.dnrs.vu` | ✅ 可用 | 实测响应正常（574ms） |
+| 34 | `.sb` | `whois.nic.net.sb` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 35 | `.ki` | `whois.nic.ki` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 36 | `.kn` | `whois.nic.kn` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 37 | `.tl` | `whois.nic.tl` | ⏳ 暂时不可用 | TCP 43 连接或读取超时（8s） |
+| 38 | `.tm` | `whois.nic.tm` | ✅ 可用 | 实测响应正常（1509ms） |
+| 39 | `.hm` | `whois.registry.hm` | ⏳ 暂时不可用 | TCP 43 端口连接被拒绝 |
 
 ### 3.4 P3 — 其他语种 IDN ccTLD（22 个）
 

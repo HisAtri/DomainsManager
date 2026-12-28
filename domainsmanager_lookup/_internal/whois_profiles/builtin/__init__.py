@@ -15,6 +15,7 @@ from domainsmanager_lookup._internal.whois_profiles.builtin.do import create_do_
 from domainsmanager_lookup._internal.whois_profiles.builtin.edu import (
     create_edu_profile,
 )
+from domainsmanager_lookup._internal.whois_profiles.builtin.ee import create_ee_profile
 from domainsmanager_lookup._internal.whois_profiles.builtin.eu import create_eu_profile
 from domainsmanager_lookup._internal.whois_profiles.builtin.fr import create_fr_profile
 from domainsmanager_lookup._internal.whois_profiles.builtin.gg import create_gg_profile
@@ -61,6 +62,7 @@ __all__ = [
     "create_dk_profile",
     "create_do_profile",
     "create_edu_profile",
+    "create_ee_profile",
     "create_eu_profile",
     "create_fr_profile",
     "create_gg_profile",
