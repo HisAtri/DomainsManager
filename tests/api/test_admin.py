@@ -772,3 +772,45 @@ async def test_admin_create_user_ignores_registration_enabled_and_manages_role_a
             data={"username": "manual-user", "password": "new-password-456"},
         )
         assert relogin.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_domain_search_supports_idn_and_escapes_like_wildcards(
+    tmp_path: Path,
+) -> None:
+    with await make_client(tmp_path) as client:
+        admin = login(client, "admin")
+        created = client.post(
+            "/api/v1/domains",
+            headers=admin,
+            json={"name": "例え.jp", "monitor_enabled": False},
+        )
+        assert created.status_code == 201
+        created_plain = client.post(
+            "/api/v1/domains",
+            headers=admin,
+            json={"name": "plain-example.com", "monitor_enabled": False},
+        )
+        assert created_plain.status_code == 201
+
+        idn_hits = client.get(
+            "/api/v1/admin/domains", params={"query": "例え"}, headers=admin
+        )
+        assert idn_hits.status_code == 200
+        assert [
+            item["identity"]["unicode_name"] for item in idn_hits.json()["items"]
+        ] == ["例え.jp"]
+
+        # `%` 与 `_` 必须作为字面量转义，不能退化为匹配全表的通配符。
+        wildcard_domains = client.get(
+            "/api/v1/admin/domains", params={"query": "%"}, headers=admin
+        )
+        assert wildcard_domains.status_code == 200
+        assert wildcard_domains.json()["total"] == 0
+
+        wildcard_users = client.get(
+            "/api/v1/admin/users", params={"query": "%"}, headers=admin
+        )
+        assert wildcard_users.status_code == 200
+        assert wildcard_users.json()["total"] == 0

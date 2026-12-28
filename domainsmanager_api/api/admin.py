@@ -748,6 +748,12 @@ async def update_global_setting(
     return setting_response(definition, refreshed, definition.default(settings))
 
 
+def _like_pattern(query: str) -> str:
+    """转义 LIKE 通配符，防止搜索 `%` 或 `_` 时意外扩大匹配范围。"""
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def not_found() -> None:
     raise HTTPException(
         status_code=404,
@@ -809,8 +815,11 @@ async def list_users(
 ) -> AdminUserPageResponse:
     filters = []
     if query:
-        pattern = f"%{query}%"
-        filters.append(AppUser.username.ilike(pattern) | AppUser.email.ilike(pattern))
+        pattern = _like_pattern(query)
+        filters.append(
+            AppUser.username.ilike(pattern, escape="\\")
+            | AppUser.email.ilike(pattern, escape="\\")
+        )
     if status == "active":
         filters.extend([AppUser.is_active.is_(True), AppUser.banned_at.is_(None)])
     elif status == "banned":
@@ -1444,7 +1453,7 @@ async def list_security_audit_events(
         filters.append(
             SecurityAuditEvent.actor_user_id.in_(
                 select(AppUser.id).where(
-                    AppUser.username.ilike(f"%{normalized_actor}%")
+                    AppUser.username.ilike(_like_pattern(normalized_actor), escape="\\")
                 )
             )
         )
@@ -1573,17 +1582,20 @@ async def list_domain_checks_as_admin(
     if domain_query and domain_query.strip():
         # 支持按域名关键词（兼容 ASCII 与 IDN）筛选检查记录，取代人工粘贴 UUID。
         normalized_domain = domain_query.strip()
+        domain_pattern = _like_pattern(normalized_domain)
         filters.append(
             or_(
-                ManagedDomain.name_ascii.ilike(f"%{normalized_domain}%"),
-                ManagedDomain.name_unicode.ilike(f"%{normalized_domain}%"),
+                ManagedDomain.name_ascii.ilike(domain_pattern, escape="\\"),
+                ManagedDomain.name_unicode.ilike(domain_pattern, escape="\\"),
             )
         )
     if username and username.strip():
         normalized_user = username.strip()
         filters.append(
             ManagedDomain.user_id.in_(
-                select(AppUser.id).where(AppUser.username.ilike(f"%{normalized_user}%"))
+                select(AppUser.id).where(
+                    AppUser.username.ilike(_like_pattern(normalized_user), escape="\\")
+                )
             )
         )
     if outcome is not None:
@@ -1675,7 +1687,13 @@ async def list_domains_as_admin(
 ) -> AdminDomainPageResponse:
     filters = []
     if query:
-        filters.append(ManagedDomain.name_ascii.ilike(f"%{query}%"))
+        pattern = _like_pattern(query)
+        filters.append(
+            or_(
+                ManagedDomain.name_ascii.ilike(pattern, escape="\\"),
+                ManagedDomain.name_unicode.ilike(pattern, escape="\\"),
+            )
+        )
     if user_id is not None:
         filters.append(ManagedDomain.user_id == user_id)
     if public_suffix is not None:
