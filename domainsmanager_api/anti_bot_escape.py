@@ -307,6 +307,17 @@ async def finalize_escape_login(
         if consumed.rowcount != 1:
             await session.rollback()
             return False
+    elif token_kind == PERSISTENT_ADMIN_KIND:
+        # 复核长期逃生令牌在密码校验期间未被停用，消除极窄的 TOCTOU 竞态窗口。
+        still_active = await session.scalar(
+            select(AntiBotEscapeToken.id).where(
+                AntiBotEscapeToken.id == token_id,
+                AntiBotEscapeToken.kind == PERSISTENT_ADMIN_KIND,
+                AntiBotEscapeToken.revoked_at.is_(None),
+            )
+        )
+        if still_active is None:
+            return False
     session.add(
         SecurityAuditEvent(
             id=uuid4(),

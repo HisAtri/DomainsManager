@@ -234,7 +234,7 @@ async def initialize_empty_sqlite_database(settings: Settings) -> None:
     if settings.database_type is not DatabaseType.SQLITE:
         return
     path = settings.database_path
-    if path is None or Path(path).exists():
+    if path is None or path == ":memory:" or Path(path).expanduser().exists():
         return
     await run_migrations(settings.database_config())
 

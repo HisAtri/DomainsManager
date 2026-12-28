@@ -59,10 +59,13 @@ class _DoubleWindowReplayBucket:
     并确保每条记录至少保留 window_seconds、至多保留 2 * window_seconds。
     """
 
-    __slots__ = ("current", "previous", "rotated_at", "window_seconds")
+    __slots__ = ("current", "max_entries", "previous", "rotated_at", "window_seconds")
 
-    def __init__(self, window_seconds: int, now: float) -> None:
+    def __init__(
+        self, window_seconds: int, now: float, *, max_entries: int = 100_000
+    ) -> None:
         self.window_seconds = max(1, window_seconds)
+        self.max_entries = max(1, max_entries)
         self.rotated_at = now
         self.current: set[bytes | str] = set()
         self.previous: set[bytes | str] = set()
@@ -81,6 +84,11 @@ class _DoubleWindowReplayBucket:
         compact_key = _compact_replay_key(token_key)
         if compact_key in self.current or compact_key in self.previous:
             return False
+        if len(self.current) >= self.max_entries:
+            # 防止极端 PoW/验证码洪泛导致内存无界增长：满桶时主动轮换淘汰最旧窗口集合。
+            self.previous = self.current
+            self.current = set()
+            self.rotated_at = now
         self.current.add(compact_key)
         return True
 
@@ -152,7 +160,9 @@ class MemoryRateLimitStore:
         with self._lock:
             bucket = self._replay_buckets.get(namespace)
             if bucket is None:
-                bucket = _DoubleWindowReplayBucket(ttl, now)
+                bucket = _DoubleWindowReplayBucket(
+                    ttl, now, max_entries=self._max_entries
+                )
                 self._replay_buckets[namespace] = bucket
             return bucket.consume(token_key, ttl, now)
 

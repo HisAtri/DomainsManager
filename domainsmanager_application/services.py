@@ -429,6 +429,8 @@ class AuthService:
         new_hash = await self._hash_password(new_password)
 
         async with self._unit_of_work() as uow:
+            # 与 rotate_refresh_token / logout / set_password 保持一致的用户优先锁序（兼容 SQLite 写锁）。
+            await uow.oauth.lock_user(authenticated.user.id)
             user = await uow.users.get_by_id(
                 authenticated.user.id,
                 for_update=True,

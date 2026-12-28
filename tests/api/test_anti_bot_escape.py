@@ -324,3 +324,63 @@ async def test_appctl_one_time_escape_login_works_for_any_user_and_consumes_once
             ).status_code
             == 422
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_finalize_escape_login_rejects_revoked_persistent_token(
+    tmp_path: Path,
+) -> None:
+    from uuid import uuid4
+
+    from domainsmanager_api.anti_bot_escape import (
+        PERSISTENT_ADMIN_KIND,
+        finalize_escape_login,
+    )
+    from domainsmanager_persistence.models import AppUser
+
+    database = tmp_path / "escape-revoke-race.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    engine = create_engine(db_config)
+    sessions = create_session_factory(engine)
+    now = datetime.now(UTC)
+    admin_id, token_id = uuid4(), uuid4()
+    try:
+        async with sessions.begin() as session:
+            session.add(
+                AppUser(
+                    id=admin_id,
+                    username="race-admin",
+                    username_normalized="race-admin",
+                    password_hash="hash",
+                    role="admin",
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await session.flush()
+            session.add(
+                AntiBotEscapeToken(
+                    id=token_id,
+                    kind=PERSISTENT_ADMIN_KIND,
+                    token_hash="f" * 64,
+                    token_value="secret-val",
+                    target_user_id=admin_id,
+                    revoked_at=now,
+                    created_at=now,
+                )
+            )
+        async with sessions() as session:
+            ok = await finalize_escape_login(
+                session,
+                token_id=token_id,
+                token_kind=PERSISTENT_ADMIN_KIND,
+                user_id=admin_id,
+                request_id="req-race",
+            )
+            assert ok is False
+    finally:
+        await engine.dispose()

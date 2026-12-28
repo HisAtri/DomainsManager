@@ -443,3 +443,15 @@ async def test_memory_store_double_window_replay_cache_rotates_and_expires(
     now = 2300.0
     assert await store.consume_once("pow", first_id, 300) is True
     assert await store.consume_once("pow", second_id, 300) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_memory_store_replay_bucket_caps_growth() -> None:
+    store = MemoryRateLimitStore(max_entries=2)
+    assert await store.consume_once("pow", "1" * 32, 300) is True
+    assert await store.consume_once("pow", "2" * 32, 300) is True
+    # 超出容量上限时触发轮换，新键可写入且内存集合保持有界。
+    assert await store.consume_once("pow", "3" * 32, 300) is True
+    assert await store.consume_once("pow", "3" * 32, 300) is False
+    assert len(store._replay_buckets["pow"].current) <= 2

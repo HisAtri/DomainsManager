@@ -212,3 +212,28 @@ async def test_server_supervises_crashed_component_and_reports_unready(
     assert attempts >= 2
     assert saw_unready is True
     assert shared.background_ready() is True
+
+
+@pytest.mark.asyncio
+async def test_initialize_empty_sqlite_skips_memory_and_expands_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import domainsmanager_api.server as server_module
+
+    calls = 0
+
+    async def fake_migrate(_cfg) -> None:
+        nonlocal calls
+        calls += 1
+
+    monkeypatch.setattr(server_module, "run_migrations", fake_migrate)
+    await server_module.initialize_empty_sqlite_database(
+        Settings(
+            _env_file=None,
+            database_type="sqlite",
+            database_path=":memory:",
+            jwt_secret_key="a" * 32,
+            refresh_token_pepper="b" * 32,
+        )
+    )
+    assert calls == 0

@@ -731,12 +731,17 @@ async def resend_email_verification(
     tags=["Current user"],
 )
 async def change_password(
+    http_request: Request,
     request: ChangePasswordRequest,
     response: Response,
     current: CurrentUserDependency,
     auth: AuthServiceDependency,
     context: AuthContextDependency,
 ) -> TokenPairResponse:
+    # 改密接口需校验当前密码，套用 expensive 限流收紧暴力撞库窗口。
+    await enforce_subject_rate_limit(
+        http_request, f"user:{current.user.id}:change_password", "expensive"
+    )
     try:
         tokens = await auth.change_password(
             current,
