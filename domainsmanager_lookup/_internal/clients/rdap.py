@@ -168,9 +168,17 @@ class RdapClient:
                     buffer.extend(chunk)
                     if len(buffer) > self._max_response_bytes:
                         raise ProtocolUnavailableError("RDAP 响应体超过允许上限")
+                # aiter_bytes() 已完成内容解压，重建 Response 时必须剥离已消费的传输头，
+                # 否则 httpx.Response.__init__ 会再次解压明文并抛出 DecodingError。
+                headers = [
+                    (key, value)
+                    for key, value in response.headers.multi_items()
+                    if key.lower()
+                    not in {"content-encoding", "content-length", "transfer-encoding"}
+                ]
                 result = httpx.Response(
                     status_code=response.status_code,
-                    headers=response.headers,
+                    headers=headers,
                     content=bytes(buffer),
                     request=response.request,
                 )

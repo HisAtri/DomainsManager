@@ -294,7 +294,9 @@ class DomainLookupService:
                     return cached, True
 
             endpoint = await self._endpoint_provider.discover(domain)
-            await self._endpoints.save(endpoint)
+            # 仅缓存完整的有效端点，避免部分发现失败的残缺结果污染长期缓存。
+            if endpoint.is_fresh(endpoint.fetched_at):
+                await self._endpoints.save(endpoint)
             return endpoint, False
 
     async def _finalize_lookup(

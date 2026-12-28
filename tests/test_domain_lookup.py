@@ -1,5 +1,8 @@
 import asyncio
+import gzip
+import json
 import unittest
+import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -27,7 +30,9 @@ from domainsmanager_lookup._internal.parsers.whois import (
 )
 from domainsmanager_lookup._internal.services.domain_lookup import DomainLookupService
 from domainsmanager_lookup.endpoint_gate import EndpointRequestGate
+from domainsmanager_lookup.facade import DomainLookup
 from domainsmanager_lookup.memory_store import MemoryLookupStore
+from domainsmanager_lookup.types import LookupErrorCode
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -637,6 +642,243 @@ class DomainLookupServiceTests(unittest.IsolatedAsyncioTestCase):
                     http_client=http_client,
                     max_response_bytes=1024,
                 )._discover_rdap("example.com")
+
+    async def test_iana_client_decodes_gzip_and_deflate_bootstrap_responses(self):
+        class FakeIanaWhoisClient:
+            async def lookup_domain(self, _name: str) -> IanaWhoisRecord:
+                return IanaWhoisRecord(
+                    domain="cx",
+                    referral_server="whois.nic.cx",
+                    whois_server="whois.nic.cx",
+                )
+
+        raw = json.dumps(
+            {
+                "services": [
+                    [["cx"], ["https://rdap.nic.cx/"]],
+                    [["com"], ["https://rdap.verisign.com/com/v1/"]],
+                ]
+            }
+        ).encode("utf-8")
+
+        for encoding, payload in (
+            ("gzip", gzip.compress(raw)),
+            ("deflate", zlib.compress(raw)),
+        ):
+
+            def handler(
+                _request: httpx.Request,
+                _encoding: str = encoding,
+                _payload: bytes = payload,
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    headers={
+                        "Content-Type": "application/json; charset=utf-8",
+                        "Content-Encoding": _encoding,
+                        "Content-Length": str(len(_payload)),
+                    },
+                    content=_payload,
+                )
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            ) as http_client:
+                endpoint = await IanaClient(
+                    http_client=http_client,
+                    whois_client=FakeIanaWhoisClient(),
+                ).discover(DomainNormalizer().normalize("example.cx"))
+
+            self.assertEqual(endpoint.rdap_urls, ["https://rdap.nic.cx/"])
+            self.assertEqual(endpoint.whois_server, "whois.nic.cx")
+            self.assertTrue(endpoint.is_fresh(endpoint.fetched_at))
+
+    async def test_rdap_client_decodes_gzip_and_caps_decompressed_size(self):
+        from domainsmanager_lookup._internal.errors import ProtocolUnavailableError
+
+        domain = DomainNormalizer().normalize("example.cx")
+        endpoint = RegistryEndpoint(
+            key="cx",
+            tld="cx",
+            rdap_urls=["https://rdap.nic.cx/"],
+            fetched_at=NOW,
+            expires_at=NOW + timedelta(days=1),
+        )
+        compressed = gzip.compress(
+            RDAP_BODY.replace("example.com", "example.cx").encode("utf-8")
+        )
+
+        def ok_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={
+                    "Content-Type": "application/rdap+json; charset=utf-8",
+                    "Content-Encoding": "gzip",
+                    "Content-Length": str(len(compressed)),
+                },
+                content=compressed,
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(ok_handler)
+        ) as http_client:
+            response = await RdapClient(http_client=http_client).query(domain, endpoint)
+        info = RdapParser().parse(response, domain)
+        self.assertEqual(info.domain, "example.cx")
+
+        # 压缩后体积很小但解压后超限时仍应拒绝，防止 gzip 炸弹导致 OOM。
+        bomb = gzip.compress(b"x" * 4096)
+        self.assertLess(len(bomb), 1024)
+
+        def bomb_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={
+                    "Content-Type": "application/rdap+json",
+                    "Content-Encoding": "gzip",
+                    "Content-Length": str(len(bomb)),
+                },
+                content=bomb,
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(bomb_handler)
+        ) as http_client:
+            with self.assertRaises(ProtocolUnavailableError):
+                await RdapClient(
+                    http_client=http_client, max_response_bytes=1024
+                ).query(domain, endpoint)
+
+    async def test_partial_iana_discovery_failure_is_not_cached(self):
+        class FakeIanaWhoisClient:
+            async def lookup_domain(self, _name: str) -> IanaWhoisRecord:
+                return IanaWhoisRecord(
+                    domain="cx",
+                    referral_server="whois.nic.cx",
+                    whois_server="whois.nic.cx",
+                )
+
+        bootstrap_calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal bootstrap_calls
+            if request.url.host == "data.iana.org":
+                bootstrap_calls += 1
+                if bootstrap_calls == 1:
+                    return httpx.Response(503, content=b"unavailable")
+                return httpx.Response(
+                    200,
+                    json={"services": [[["cx"], ["https://rdap.nic.cx/"]]]},
+                )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/rdap+json"},
+                content=RDAP_BODY.replace("example.com", "example.cx").encode("utf-8"),
+            )
+
+        endpoint_cache = MemoryRegistryEndpointCache()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as http_client:
+            provider = IanaClient(
+                http_client=http_client,
+                whois_client=FakeIanaWhoisClient(),
+            )
+            partial = await provider.discover(
+                DomainNormalizer().normalize("example.cx")
+            )
+            self.assertFalse(partial.is_fresh(partial.fetched_at))
+            self.assertEqual(partial.rdap_urls, [])
+            self.assertEqual(partial.whois_server, "whois.nic.cx")
+
+            # 重置计数后走 DomainLookupService，确认残缺结果不会写入端点缓存。
+            bootstrap_calls = 0
+            service = DomainLookupService(
+                endpoint_cache=endpoint_cache,
+                endpoint_provider=provider,
+                clients={
+                    "rdap": RdapClient(http_client=http_client),
+                    "whois": WhoisClient(),
+                },
+                parsers={"rdap": RdapParser(), "whois": ProfiledWhoisParser()},
+                clock=lambda: NOW,
+            )
+            with self.assertRaises(LookupFailedError):
+                await service.lookup("example.cx")
+            self.assertIsNone(await endpoint_cache.get_fresh("cx", NOW))
+
+            # 上游 RDAP bootstrap 恢复后重新发现并成功走 RDAP。
+            result = await service.lookup("example.cx")
+            self.assertEqual(result.info.source, "rdap")
+            self.assertEqual(result.info.domain, "example.cx")
+            self.assertIsNotNone(await endpoint_cache.get_fresh("cx", NOW))
+
+    async def test_rdap_temp_failure_not_masked_by_missing_whois_profile(self):
+        # 端点同时存在 RDAP 和 WHOIS（但无 cx Profile）时，RDAP 超时/连接失败应保留 TEMPORARY_FAILURE。
+        for rdap_error in (
+            TimeoutError("rdap timed out"),
+            httpx.ConnectError("connection reset"),
+        ):
+            service = DomainLookupService(
+                endpoint_provider=FakeEndpointProvider(
+                    rdap_url="https://rdap.nic.cx/",
+                    whois_server="whois.nic.cx",
+                ),
+                clients={
+                    "rdap": FakeClient("rdap", "", error=rdap_error),
+                    "whois": WhoisClient(),
+                },
+                parsers={"rdap": RdapParser(), "whois": ProfiledWhoisParser()},
+                clock=lambda: NOW,
+            )
+            with self.assertRaises(LookupFailedError) as raised:
+                await service.lookup("example.cx")
+            self.assertEqual(
+                DomainLookup._classify_error(raised.exception),
+                LookupErrorCode.TEMPORARY_FAILURE,
+            )
+
+        # 端点同时存在 RDAP 和 WHOIS（但无 cx Profile）时，RDAP 非临时失败应归为 UNEXPECTED_RESPONSE。
+        bad_json_service = DomainLookupService(
+            endpoint_provider=FakeEndpointProvider(
+                rdap_url="https://rdap.nic.cx/",
+                whois_server="whois.nic.cx",
+            ),
+            clients={
+                "rdap": FakeClient(
+                    "rdap", "", error=ValueError("RDAP 响应不是有效的 JSON")
+                ),
+                "whois": WhoisClient(),
+            },
+            parsers={"rdap": RdapParser(), "whois": ProfiledWhoisParser()},
+            clock=lambda: NOW,
+        )
+        with self.assertRaises(LookupFailedError) as raised:
+            await bad_json_service.lookup("example.cx")
+        self.assertEqual(
+            DomainLookup._classify_error(raised.exception),
+            LookupErrorCode.UNEXPECTED_RESPONSE,
+        )
+
+        # 仅有 WHOIS 且无对应 Profile 时，仍应返回 UNSUPPORTED。
+        whois_only_service = DomainLookupService(
+            endpoint_provider=FakeEndpointProvider(
+                rdap_url=None,
+                whois_server="whois.nic.cx",
+            ),
+            clients={
+                "rdap": FakeClient("rdap", ""),
+                "whois": WhoisClient(),
+            },
+            parsers={"rdap": RdapParser(), "whois": ProfiledWhoisParser()},
+            clock=lambda: NOW,
+        )
+        with self.assertRaises(LookupFailedError) as raised:
+            await whois_only_service.lookup("example.cx")
+        self.assertEqual(
+            DomainLookup._classify_error(raised.exception),
+            LookupErrorCode.UNSUPPORTED,
+        )
 
 
 if __name__ == "__main__":

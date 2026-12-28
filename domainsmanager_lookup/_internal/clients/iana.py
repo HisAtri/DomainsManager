@@ -50,7 +50,12 @@ class IanaClient:
                 f"无法发现 {domain.registrable_domain} 的注册局端点：{detail}"
             )
 
+        partial_failure = isinstance(whois_result, Exception) or isinstance(
+            rdap_result, Exception
+        )
         now = datetime.now(UTC)
+        # 单侧发现异常时仍允许本次查询降级复用成功协议，但不能把残缺端点写入 7 天缓存。
+        expires_at = now if partial_failure else now + self._cache_ttl
         return RegistryEndpoint(
             key=domain.public_suffix,
             tld=domain.tld,
@@ -58,7 +63,7 @@ class IanaClient:
             rdap_urls=rdap_urls,
             source="iana",
             fetched_at=now,
-            expires_at=now + self._cache_ttl,
+            expires_at=expires_at,
         )
 
     async def _discover_whois(self, domain: NormalizedDomain) -> str | None:
@@ -124,9 +129,17 @@ class IanaClient:
                         raise EndpointDiscoveryError(
                             "IANA RDAP bootstrap 响应体超过上限"
                         )
+                # aiter_bytes() 已完成内容解压，重建 Response 时必须剥离已消费的传输头，
+                # 否则 httpx.Response.__init__ 会再次解压明文并抛出 DecodingError。
+                headers = [
+                    (key, value)
+                    for key, value in response.headers.multi_items()
+                    if key.lower()
+                    not in {"content-encoding", "content-length", "transfer-encoding"}
+                ]
                 return httpx.Response(
                     status_code=response.status_code,
-                    headers=response.headers,
+                    headers=headers,
                     content=bytes(buffer),
                     request=response.request,
                 )

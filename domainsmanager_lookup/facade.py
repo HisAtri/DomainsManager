@@ -146,8 +146,14 @@ class DomainLookup:
             return LookupErrorCode.NOT_FOUND
         if "rate_limited" in message or "rate limit" in message or "限流" in message:
             return LookupErrorCode.RATE_LIMITED
-        if "不支持" in message or "没有可用" in message or "profile" in message:
-            return LookupErrorCode.UNSUPPORTED
         if "temporary" in message or "timeout" in message or "超时" in message:
             return LookupErrorCode.TEMPORARY_FAILURE
+        # 已实际发起 RDAP 查询且失败时（例如上游 4xx/解析异常），回退无 Profile 的 WHOIS
+        # 不应把支持 RDAP 的 TLD 误判为 UNSUPPORTED。
+        if (
+            "不支持" in message
+            or "没有可用" in message
+            or ("profile" in message and "rdap 查询失败" not in message)
+        ):
+            return LookupErrorCode.UNSUPPORTED
         return LookupErrorCode.UNEXPECTED_RESPONSE
