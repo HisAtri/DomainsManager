@@ -478,3 +478,175 @@ async def test_cleanup_preserves_latest_success_check_for_active_domains(
             assert await session.get(DomainCheck, deleted_success_id) is None
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_cleanup_protects_grace_period_expiration_dedup_from_duplicate_warning(
+    tmp_path,
+) -> None:
+    from domainsmanager_persistence.models import (
+        DomainCheck,
+        ManagedDomain,
+        NotificationOutbox,
+        NotificationRule,
+    )
+    from domainsmanager_persistence.tasks import SqlAlchemyTaskRepository
+
+    database = sqlite_database(tmp_path / "cleanup-grace-period.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    sessions = create_session_factory(engine)
+    now = datetime(2026, 12, 30, tzinfo=UTC)
+    before = now - timedelta(days=1)
+    old_ts = now - timedelta(days=10)
+    registrar_expired_at = now - timedelta(days=5)
+    user_id, rule_id = uuid4(), uuid4()
+    grace_domain_id, expired_domain_id = uuid4(), uuid4()
+    grace_check_id, expired_check_id = uuid4(), uuid4()
+    grace_outbox_id, expired_outbox_id = uuid4(), uuid4()
+    try:
+        async with sessions.begin() as session:
+            session.add(
+                AppUser(
+                    id=user_id,
+                    username="grace-cleanup-user",
+                    username_normalized="grace-cleanup-user",
+                    password_hash="hash",
+                    password_changed_at=old_ts,
+                    created_at=old_ts,
+                    updated_at=old_ts,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    ManagedDomain(
+                        id=grace_domain_id,
+                        user_id=user_id,
+                        name_ascii="in-grace.com",
+                        name_unicode="in-grace.com",
+                        registrable_domain="in-grace.com",
+                        public_suffix="com",
+                        tld="com",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=True,
+                        expiration_status="grace_period",
+                        registrar_expires_at=registrar_expired_at,
+                        registry_expires_at=now + timedelta(days=25),
+                        version=1,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                    ManagedDomain(
+                        id=expired_domain_id,
+                        user_id=user_id,
+                        name_ascii="truly-expired.com",
+                        name_unicode="truly-expired.com",
+                        registrable_domain="truly-expired.com",
+                        public_suffix="com",
+                        tld="com",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=True,
+                        expiration_status="expired",
+                        registrar_expires_at=registrar_expired_at,
+                        registry_expires_at=now - timedelta(days=1),
+                        version=1,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                NotificationRule(
+                    id=rule_id,
+                    user_id=user_id,
+                    event_type="domain.expiration_warning",
+                    days_before=30,
+                    channel="webhook",
+                    webhook_name="Hook",
+                    channel_config={"webhook_url": "https://hooks.example.test"},
+                    is_enabled=True,
+                    created_at=old_ts,
+                    updated_at=old_ts,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    DomainCheck(
+                        id=grace_check_id,
+                        managed_domain_id=grace_domain_id,
+                        checked_at=old_ts,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts,
+                    ),
+                    DomainCheck(
+                        id=expired_check_id,
+                        managed_domain_id=expired_domain_id,
+                        checked_at=old_ts,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    NotificationOutbox(
+                        id=grace_outbox_id,
+                        notification_rule_id=rule_id,
+                        managed_domain_id=grace_domain_id,
+                        domain_check_id=grace_check_id,
+                        deduplication_key=(
+                            f"{rule_id}:{grace_domain_id}:{registrar_expired_at.date()}:30"
+                        ),
+                        event_type="domain.expiration_warning",
+                        payload={"type": "domain.expiration_warning"},
+                        status="sent",
+                        attempt_count=1,
+                        available_at=old_ts,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                    NotificationOutbox(
+                        id=expired_outbox_id,
+                        notification_rule_id=rule_id,
+                        managed_domain_id=expired_domain_id,
+                        domain_check_id=expired_check_id,
+                        deduplication_key=(
+                            f"{rule_id}:{expired_domain_id}:{registrar_expired_at.date()}:30"
+                        ),
+                        event_type="domain.expiration_warning",
+                        payload={"type": "domain.expiration_warning"},
+                        status="sent",
+                        attempt_count=1,
+                        available_at=old_ts,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                ]
+            )
+
+        results = await run_cleanup(
+            sessions, before=before, targets=("notifications",), apply=True, now=now
+        )
+        assert results == [CleanupResult("notifications", 1)]
+
+        async with sessions.begin() as session:
+            assert await session.get(NotificationOutbox, grace_outbox_id) is not None
+            assert await session.get(NotificationOutbox, expired_outbox_id) is None
+            # 清理后下一轮到期预警扫描不应为宽限期域名重复入队。
+            enqueued = await SqlAlchemyTaskRepository(
+                session
+            ).enqueue_due_expiration_warnings(now, limit=10)
+            assert enqueued == 0
+    finally:
+        await engine.dispose()

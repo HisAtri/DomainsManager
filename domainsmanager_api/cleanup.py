@@ -87,6 +87,9 @@ def cleanup_statements(
     before: datetime, *, now: datetime | None = None
 ) -> dict[str, object]:
     effective_now = now or datetime.now(UTC)
+    # 保护处于到期预警生命周期（active / grace_period）或注册商到期日仍在未来的未删除域名已发去重记录：
+    # 调度器与任务后处理会对 expiration_status IN ('active', 'grace_period') 生成到期预警，
+    # 域名进入宽限期后 registrar_expires_at 已早于 effective_now，仅按时间过滤会误删去重键导致下一轮重复告警。
     active_expiration_dedup = (
         (NotificationOutbox.event_type == "domain.expiration_warning")
         & (NotificationOutbox.status == "sent")
@@ -94,7 +97,10 @@ def cleanup_statements(
             ManagedDomain.id == NotificationOutbox.managed_domain_id,
             ManagedDomain.deleted_at.is_(None),
             ManagedDomain.registrar_expires_at.is_not(None),
-            ManagedDomain.registrar_expires_at > effective_now,
+            or_(
+                ManagedDomain.registrar_expires_at > effective_now,
+                ManagedDomain.expiration_status.in_(("active", "grace_period")),
+            ),
         )
     )
     # 保护每个活跃（未软删除）域名最新一条成功检查记录：到期提醒与状态变更对比均依赖最新成功快照，
