@@ -16,7 +16,7 @@ Webhook 通知允许普通用户填写任意 `https://`（443 端口）端点。
 ### 2.1 直连模式：自定义 `httpcore.AsyncNetworkBackend` 连接层目标 IP 过滤
 - 新增 [webhook_egress.py](file:///Users/toluene/Program/DomainsManager/domainsmanager_api/webhook_egress.py)，实现 `FilteredAsyncNetworkBackend` 与薄封装的 `WebhookDirectTransport`（继承 `httpx.AsyncHTTPTransport`）。
 - 在 `connect_tcp(host, port)` 建立 TCP 连接前，使用系统 `loop.getaddrinfo()` 解析目标主机（天然信任并兼容部署侧系统 DNS 与 `/etc/hosts`，满足容器名互访），将 IPv4-mapped IPv6（如 `::ffff:127.0.0.1`）解包为 IPv4 后按黑白名单过滤候选 IP，仅向策略放行的具体 IP 发起 TCP 连接。
-- 若存在多条 A/AAAA 记录，仅过滤掉被禁止的候选 IP 并按顺序尝试放行的 IP；当全部候选 IP 均被策略拒绝时，抛出 `WebhookDestinationBlockedError` 并记为不可重试失败（`outcome = "blocked_destination"`，脱敏文案不暴露具体解析 IP）。
+- 若存在多条 A/AAAA 记录，仅过滤掉被禁止的候选 IP，按 RFC 8305（Happy Eyeballs v2）交错排布 IPv6/IPv4 地址族并截断最大候选数（默认 10 条），在统一的总超时预算（`asyncio.timeout`，涵盖 DNS 解析与全部建连尝试）内以 250ms 间隔错峰并发建连：避免多条不可达 IP 将建连耗时放大 $N$ 倍，也避免首 IP 黑洞（如无 IPv6 出口静默丢包）耗尽总超时导致无法回退到可达的 IPv4 地址；任一候选成功后立即取消其余尝试并关闭竞态下产生的多余连接。当全部候选 IP 均被策略拒绝时，抛出 `WebhookDestinationBlockedError` 并记为不可重试失败（`outcome = "blocked_destination"`，脱敏文案不暴露具体解析 IP）。
 - 因建连直接使用已校验通过的 IP，而上层 TLS SNI、证书主机名校验与 `Host` 头仍由 `httpcore` 原生保留原始域名，从而在不改写 URL 的前提下彻底消除 DNS Rebinding（TOCTOU）窗口。
 
 ### 2.2 代理模式：完全交由代理侧处理，应用层不做本地解析与拦截

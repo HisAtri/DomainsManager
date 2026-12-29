@@ -478,3 +478,367 @@ async def test_delivery_settings_preserves_empty_webhook_blocked_cidrs(
         assert effective.webhook_blocked_cidrs == ""
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_filtered_network_backend_enforces_total_timeout_across_unreachable_ips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import socket
+    import time
+
+    import httpcore
+
+    observed_timeouts: list[float | None] = []
+    cancelled_ips: list[str] = []
+
+    class HangingBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            observed_timeouts.append(timeout)
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                cancelled_ips.append(host)
+                raise
+            return object()
+
+    policy = WebhookEgressPolicy.from_raw(
+        blocked_cidrs=DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT,
+        allowed_cidrs="",
+    )
+    backend = FilteredAsyncNetworkBackend(
+        policy,
+        inner=HangingBackend(),
+        happy_eyeballs_delay=0.01,
+    )
+    loop = asyncio.get_running_loop()
+
+    async def fake_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (f"93.184.216.{30 + idx}", port),
+            )
+            for idx in range(5)
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+
+    started = time.monotonic()
+    with pytest.raises(httpcore.ConnectTimeout):
+        await backend.connect_tcp("multi-blackhole.example.test", 443, timeout=0.08)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.35
+    assert len(observed_timeouts) >= 2
+    assert all(
+        value is not None and 0.0 <= value <= 0.08 for value in observed_timeouts
+    )
+    assert len(cancelled_ips) == len(observed_timeouts)
+
+
+@pytest.mark.asyncio
+async def test_filtered_network_backend_happy_eyeballs_interleaves_and_falls_back_on_blackhole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import socket
+
+    import httpcore
+
+    attempted: list[str] = []
+    cancelled: list[str] = []
+
+    class FakeStream:
+        def __init__(self, ip: str) -> None:
+            self.ip = ip
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class DualStackBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            attempted.append(host)
+            if ":" in host:
+                try:
+                    await asyncio.sleep(5.0)
+                except asyncio.CancelledError:
+                    cancelled.append(host)
+                    raise
+            return FakeStream(host)
+
+    policy = WebhookEgressPolicy.from_raw(
+        blocked_cidrs=DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT,
+        allowed_cidrs="",
+    )
+    backend = FilteredAsyncNetworkBackend(
+        policy,
+        inner=DualStackBackend(),
+        happy_eyeballs_delay=0.02,
+    )
+    loop = asyncio.get_running_loop()
+
+    async def fake_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1::1", port)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1::2", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", port)),
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+
+    stream = await backend.connect_tcp("dualstack.example.test", 443, timeout=1.0)
+    assert isinstance(stream, FakeStream)
+    # RFC 8305 双栈交错：第 1 个 IPv6 黑洞后，20ms 即尝试交错到第 2 位的 IPv4 并成功。
+    assert attempted == ["2606:2800:220:1::1", "93.184.216.34"]
+    assert stream.ip == "93.184.216.34"
+    assert not stream.closed
+    assert cancelled == ["2606:2800:220:1::1"]
+
+
+@pytest.mark.asyncio
+async def test_filtered_network_backend_caps_candidates_and_times_out_slow_dns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import socket
+
+    import httpcore
+
+    attempted: list[str] = []
+
+    class FailingBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            attempted.append(host)
+            raise httpcore.ConnectError("connection refused")
+
+    policy = WebhookEgressPolicy.from_raw(
+        blocked_cidrs=DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT,
+        allowed_cidrs="",
+    )
+    backend = FilteredAsyncNetworkBackend(
+        policy,
+        inner=FailingBackend(),
+        happy_eyeballs_delay=0.01,
+        max_candidates=4,
+    )
+    loop = asyncio.get_running_loop()
+
+    async def fake_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        if host == "slow-dns.example.test":
+            await asyncio.sleep(1.0)
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+            ]
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (f"93.184.216.{10 + idx}", port),
+            )
+            for idx in range(12)
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+
+    with pytest.raises(httpcore.ConnectError):
+        await backend.connect_tcp("many-ips.example.test", 443, timeout=1.0)
+    assert len(attempted) == 4
+
+    with pytest.raises(httpcore.ConnectTimeout):
+        await backend.connect_tcp("slow-dns.example.test", 443, timeout=0.05)
+
+
+@pytest.mark.asyncio
+async def test_filtered_network_backend_closes_extra_streams_without_interrupting_aclose(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import socket
+
+    import httpcore
+
+    release_both = asyncio.Event()
+    started = 0
+    created_streams: list[Any] = []
+
+    class SlowCloseStream:
+        def __init__(self, ip: str) -> None:
+            self.ip = ip
+            self.closed = False
+
+        async def aclose(self) -> None:
+            await asyncio.sleep(0.02)
+            self.closed = True
+
+    class RacingBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            nonlocal started
+            started += 1
+            if started == 2:
+                release_both.set()
+            await release_both.wait()
+            stream = SlowCloseStream(host)
+            created_streams.append(stream)
+            return stream
+
+    policy = WebhookEgressPolicy.from_raw(
+        blocked_cidrs=DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT,
+        allowed_cidrs="",
+    )
+    backend = FilteredAsyncNetworkBackend(
+        policy,
+        inner=RacingBackend(),
+        happy_eyeballs_delay=0.01,
+    )
+    loop = asyncio.get_running_loop()
+
+    async def fake_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", port)),
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+
+    winner = await backend.connect_tcp("race.example.test", 443, timeout=1.0)
+    assert len(created_streams) == 2
+    loser = next(stream for stream in created_streams if stream is not winner)
+    assert not winner.closed
+    assert loser.closed
+
+
+@pytest.mark.asyncio
+async def test_filtered_network_backend_closes_winner_stream_when_cancelled_during_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import socket
+
+    import httpcore
+
+    loser_cancelling = asyncio.Event()
+    loser_finished_cleanup = False
+    winner_stream_ref: list[Any] = []
+
+    class TrackedStream:
+        def __init__(self, ip: str) -> None:
+            self.ip = ip
+            self.closed = False
+
+        async def aclose(self) -> None:
+            await asyncio.sleep(0.01)
+            self.closed = True
+
+    class CleanupRaceBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            nonlocal loser_finished_cleanup
+            if host == "93.184.216.34":
+                try:
+                    await asyncio.sleep(5.0)
+                finally:
+                    loser_cancelling.set()
+                    await asyncio.sleep(0.03)
+                    loser_finished_cleanup = True
+            stream = TrackedStream(host)
+            winner_stream_ref.append(stream)
+            return stream
+
+    policy = WebhookEgressPolicy.from_raw(
+        blocked_cidrs=DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT,
+        allowed_cidrs="",
+    )
+    backend = FilteredAsyncNetworkBackend(
+        policy,
+        inner=CleanupRaceBackend(),
+        happy_eyeballs_delay=0.01,
+    )
+    loop = asyncio.get_running_loop()
+
+    async def fake_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.35", port)),
+        ]
+
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+
+    connect_task = asyncio.create_task(
+        backend.connect_tcp("cancel-cleanup.example.test", 443, timeout=1.0)
+    )
+    await loser_cancelling.wait()
+    connect_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await connect_task
+
+    assert loser_finished_cleanup
+    assert len(winner_stream_ref) == 1
+    assert winner_stream_ref[0].closed
+
+
+@pytest.mark.asyncio
+async def test_filtered_network_backend_closes_all_streams_under_cancelled_anyio_scope() -> (
+    None
+):
+    import anyio
+
+    class CheckpointStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            await anyio.lowlevel.checkpoint()
+            self.closed = True
+
+    first = CheckpointStream()
+    second = CheckpointStream()
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        await FilteredAsyncNetworkBackend._close_streams([first, second])
+
+    assert first.closed
+    assert second.closed
