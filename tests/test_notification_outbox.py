@@ -1168,3 +1168,436 @@ async def test_outbox_cancels_in_flight_delivery_on_external_cancel_and_lease_lo
         assert delivery_cancelled is True
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_outbox_reconciles_ineligible_email_when_user_clears_email(
+    tmp_path: Path,
+) -> None:
+    database = sqlite_database(tmp_path / "clear-email-outbox.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    factory = SqlAlchemyUnitOfWorkFactory(create_session_factory(engine))
+    now = datetime(2026, 12, 30, tzinfo=UTC)
+    user_id, domain_id = uuid4(), uuid4()
+    email_rule_id, webhook_rule_id = uuid4(), uuid4()
+    check_id = uuid4()
+    pending_due_id = uuid4()
+    pending_backoff_id = uuid4()
+    running_expired_id = uuid4()
+    running_active_id = uuid4()
+    webhook_pending_id = uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="cleared-email-user",
+                    username_normalized="cleared-email-user",
+                    password_hash="hash",
+                    email=None,
+                    email_verified_at=None,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="cleared.com",
+                    name_unicode="cleared.com",
+                    registrable_domain="cleared.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert(),
+                [
+                    {
+                        "id": email_rule_id,
+                        "user_id": user_id,
+                        "managed_domain_id": domain_id,
+                        "event_type": "domain.status_changed",
+                        "channel": "email",
+                        "webhook_name": None,
+                        "channel_config": {},
+                        "is_enabled": True,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                    {
+                        "id": webhook_rule_id,
+                        "user_id": user_id,
+                        "managed_domain_id": domain_id,
+                        "event_type": "domain.status_changed",
+                        "channel": "webhook",
+                        "webhook_name": "Still active",
+                        "channel_config": {
+                            "webhook_url": "https://hooks.example.test/ok"
+                        },
+                        "is_enabled": True,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                ],
+            )
+            await connection.execute(
+                DomainCheck.__table__.insert().values(
+                    id=check_id,
+                    managed_domain_id=domain_id,
+                    checked_at=now - timedelta(minutes=10),
+                    outcome="success",
+                    changed_fields=[],
+                    is_stale=False,
+                    created_at=now - timedelta(minutes=10),
+                )
+            )
+            await connection.execute(
+                NotificationOutbox.__table__.insert(),
+                [
+                    {
+                        "id": pending_due_id,
+                        "notification_rule_id": email_rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": check_id,
+                        "deduplication_key": "clear:pending-due",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "pending",
+                        "attempt_count": 0,
+                        "available_at": now - timedelta(minutes=1),
+                        "lease_token": None,
+                        "lease_owner": None,
+                        "lease_until": None,
+                        "created_at": now - timedelta(minutes=5),
+                        "updated_at": now - timedelta(minutes=5),
+                    },
+                    {
+                        "id": pending_backoff_id,
+                        "notification_rule_id": email_rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": check_id,
+                        "deduplication_key": "clear:pending-backoff",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "pending",
+                        "attempt_count": 1,
+                        "available_at": now + timedelta(minutes=10),
+                        "lease_token": None,
+                        "lease_owner": None,
+                        "lease_until": None,
+                        "created_at": now - timedelta(minutes=5),
+                        "updated_at": now - timedelta(minutes=5),
+                    },
+                    {
+                        "id": running_expired_id,
+                        "notification_rule_id": email_rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": check_id,
+                        "deduplication_key": "clear:running-expired",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "running",
+                        "attempt_count": 1,
+                        "available_at": now - timedelta(minutes=5),
+                        "lease_token": uuid4(),
+                        "lease_owner": "dead-notifier",
+                        "lease_until": now - timedelta(seconds=10),
+                        "created_at": now - timedelta(minutes=5),
+                        "updated_at": now - timedelta(minutes=5),
+                    },
+                    {
+                        "id": running_active_id,
+                        "notification_rule_id": email_rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": check_id,
+                        "deduplication_key": "clear:running-active",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "running",
+                        "attempt_count": 1,
+                        "available_at": now - timedelta(minutes=1),
+                        "lease_token": uuid4(),
+                        "lease_owner": "live-notifier",
+                        "lease_until": now + timedelta(minutes=2),
+                        "created_at": now - timedelta(minutes=1),
+                        "updated_at": now - timedelta(minutes=1),
+                    },
+                    {
+                        "id": webhook_pending_id,
+                        "notification_rule_id": webhook_rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": check_id,
+                        "deduplication_key": "clear:webhook",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "pending",
+                        "attempt_count": 0,
+                        "available_at": now - timedelta(seconds=30),
+                        "lease_token": None,
+                        "lease_owner": None,
+                        "lease_until": None,
+                        "created_at": now - timedelta(minutes=1),
+                        "updated_at": now - timedelta(minutes=1),
+                    },
+                ],
+            )
+
+        async with factory() as uow:
+            claimed = await uow.notifications.claim_outbox(
+                "notifier-1", now, now + timedelta(minutes=2), max_attempts=5
+            )
+            await uow.commit()
+
+        # 同用户的 Webhook 通知不受邮箱清空影响，仍被正常认领。
+        assert claimed is not None
+        assert claimed.id == webhook_pending_id
+        assert claimed.channel == "webhook"
+
+        async with engine.connect() as connection:
+            rows = {
+                row.id: (
+                    row.status,
+                    row.outcome,
+                    row.lease_token,
+                    row.lease_owner,
+                    row.lease_until,
+                )
+                for row in (
+                    await connection.execute(
+                        select(
+                            NotificationOutbox.id,
+                            NotificationOutbox.status,
+                            NotificationOutbox.outcome,
+                            NotificationOutbox.lease_token,
+                            NotificationOutbox.lease_owner,
+                            NotificationOutbox.lease_until,
+                        )
+                    )
+                ).all()
+            }
+        for skipped_id in (pending_due_id, pending_backoff_id, running_expired_id):
+            assert rows[skipped_id] == ("skipped", "suppressed", None, None, None)
+        # 租约尚未过期的在途投递不被强行打断。
+        assert rows[running_active_id][0] == "running"
+        assert rows[running_active_id][3] == "live-notifier"
+        assert rows[running_active_id][4] is not None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_claim_outbox_reconciles_unverified_email_when_verification_enabled_and_unblocks_cleanup(
+    tmp_path: Path,
+) -> None:
+    from domainsmanager_api.cleanup import run_cleanup
+    from domainsmanager_api.operations import alert_events, collect_operational_metrics
+    from domainsmanager_persistence.models import GlobalSetting
+
+    database = sqlite_database(tmp_path / "verify-toggle-outbox.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    sessions = create_session_factory(engine)
+    factory = SqlAlchemyUnitOfWorkFactory(sessions)
+    now = datetime(2026, 12, 30, tzinfo=UTC)
+    user_id, domain_id, rule_id = uuid4(), uuid4(), uuid4()
+    old_check_id, latest_check_id = uuid4(), uuid4()
+    pending_id, running_expired_id = uuid4(), uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                AppUser.__table__.insert().values(
+                    id=user_id,
+                    username="unverified-toggle-user",
+                    username_normalized="unverified-toggle-user",
+                    password_hash="hash",
+                    email="unverified@example.test",
+                    email_verified_at=None,
+                    role="user",
+                    preferences={},
+                    is_active=True,
+                    password_changed_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                ManagedDomain.__table__.insert().values(
+                    id=domain_id,
+                    user_id=user_id,
+                    name_ascii="verify-reconcile.com",
+                    name_unicode="verify-reconcile.com",
+                    registrable_domain="verify-reconcile.com",
+                    public_suffix="com",
+                    tld="com",
+                    statuses=[],
+                    nameservers=[],
+                    monitor_enabled=True,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                NotificationRule.__table__.insert().values(
+                    id=rule_id,
+                    user_id=user_id,
+                    managed_domain_id=domain_id,
+                    event_type="domain.status_changed",
+                    channel="email",
+                    channel_config={},
+                    is_enabled=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            await connection.execute(
+                DomainCheck.__table__.insert(),
+                [
+                    {
+                        "id": old_check_id,
+                        "managed_domain_id": domain_id,
+                        "checked_at": now - timedelta(days=10),
+                        "outcome": "success",
+                        "changed_fields": [],
+                        "is_stale": False,
+                        "created_at": now - timedelta(days=10),
+                    },
+                    {
+                        "id": latest_check_id,
+                        "managed_domain_id": domain_id,
+                        "checked_at": now - timedelta(hours=1),
+                        "outcome": "success",
+                        "changed_fields": [],
+                        "is_stale": False,
+                        "created_at": now - timedelta(hours=1),
+                    },
+                ],
+            )
+            await connection.execute(
+                NotificationOutbox.__table__.insert(),
+                [
+                    {
+                        "id": pending_id,
+                        "notification_rule_id": rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": old_check_id,
+                        "deduplication_key": "verify:pending",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "pending",
+                        "attempt_count": 0,
+                        "available_at": now - timedelta(minutes=2),
+                        "lease_token": None,
+                        "lease_owner": None,
+                        "lease_until": None,
+                        "created_at": now - timedelta(days=10),
+                        "updated_at": now - timedelta(days=10),
+                    },
+                    {
+                        "id": running_expired_id,
+                        "notification_rule_id": rule_id,
+                        "managed_domain_id": domain_id,
+                        "domain_check_id": old_check_id,
+                        "deduplication_key": "verify:running-expired",
+                        "event_type": "domain.status_changed",
+                        "payload": {"type": "domain.status_changed"},
+                        "status": "running",
+                        "attempt_count": 1,
+                        "available_at": now - timedelta(minutes=5),
+                        "lease_token": uuid4(),
+                        "lease_owner": "crashed-notifier",
+                        "lease_until": now - timedelta(seconds=30),
+                        "created_at": now - timedelta(days=10),
+                        "updated_at": now - timedelta(days=10),
+                    },
+                ],
+            )
+            await connection.execute(
+                GlobalSetting.__table__.insert().values(
+                    key="email_verification_enabled",
+                    value="true",
+                    version=1,
+                    updated_at=now,
+                )
+            )
+
+        async def should_not_deliver(_message: object) -> NotificationDeliveryResult:
+            raise AssertionError("ineligible email must not be delivered")
+
+        service = NotificationOutboxService(
+            unit_of_work=factory,
+            deliver=should_not_deliver,
+            clock=lambda: now,
+        )
+        assert await service.run_once("notifier-1") is False
+
+        async with sessions() as session:
+            metrics = await collect_operational_metrics(session, now=now)
+        assert metrics.notification_outbox_pending == 0
+        assert metrics.notification_outbox_running == 0
+        assert metrics.notification_outbox_expired_leases == 0
+        assert [event["alert"] for event in alert_events(metrics)] == []
+
+        # 收口为 skipped 后，cleanup.py 可正常清理通知及其原先被占用的历史 DomainCheck。
+        cleanup_results = await run_cleanup(
+            sessions,
+            before=now + timedelta(seconds=1),
+            targets=["notifications", "checks"],
+            apply=True,
+            now=now + timedelta(seconds=1),
+        )
+        assert {result.target: result.count for result in cleanup_results} == {
+            "notifications": 2,
+            "checks": 1,
+        }
+
+        # 对照：关闭邮箱验证后，未验证邮箱的租约过期 running 通知应照常被重新认领而非收口跳过。
+        retry_expired_id = uuid4()
+        async with engine.begin() as connection:
+            await connection.execute(
+                GlobalSetting.__table__.update()
+                .where(GlobalSetting.key == "email_verification_enabled")
+                .values(value="false")
+            )
+            await connection.execute(
+                NotificationOutbox.__table__.insert().values(
+                    id=retry_expired_id,
+                    notification_rule_id=rule_id,
+                    managed_domain_id=domain_id,
+                    domain_check_id=latest_check_id,
+                    deduplication_key="verify-off:running-expired",
+                    event_type="domain.status_changed",
+                    payload={"type": "domain.status_changed"},
+                    status="running",
+                    attempt_count=1,
+                    available_at=now - timedelta(minutes=5),
+                    lease_token=uuid4(),
+                    lease_owner="crashed-notifier",
+                    lease_until=now - timedelta(seconds=30),
+                    created_at=now - timedelta(minutes=5),
+                    updated_at=now - timedelta(minutes=5),
+                )
+            )
+        async with factory() as uow:
+            reclaimed = await uow.notifications.claim_outbox(
+                "notifier-2", now, now + timedelta(minutes=2), max_attempts=5
+            )
+            await uow.commit()
+        assert reclaimed is not None
+        assert reclaimed.id == retry_expired_id
+        assert reclaimed.recipient_email == "unverified@example.test"
+    finally:
+        await engine.dispose()

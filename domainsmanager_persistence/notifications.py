@@ -165,6 +165,31 @@ class SqlAlchemyNotificationRuleRepository:
         *,
         max_attempts: int | None = None,
     ) -> OutboxMessage | None:
+        verification_value = await self._session.scalar(
+            select(GlobalSetting.value).where(
+                GlobalSetting.key == "email_verification_enabled"
+            )
+        )
+        email_verification_enabled = (
+            verification_value is not None
+            and verification_value.strip().lower() == "true"
+        )
+        email_eligible = (
+            and_(
+                AppUser.email.is_not(None),
+                AppUser.email_verified_at.is_not(None),
+            )
+            if email_verification_enabled
+            else AppUser.email.is_not(None)
+        )
+        email_ineligible = (
+            or_(
+                AppUser.email.is_(None),
+                AppUser.email_verified_at.is_(None),
+            )
+            if email_verification_enabled
+            else AppUser.email.is_(None)
+        )
         # 域名已软删除或通知规则已停用/软删除且租约过期时，直接收口为 skipped，
         # 避免因 claim_outbox() 过滤而永久滞留 running 并触发租约过期告警。
         deleted_domain_ids = select(ManagedDomain.id).where(
@@ -191,6 +216,40 @@ class SqlAlchemyNotificationRuleRepository:
                 status="skipped",
                 outcome="suppressed",
                 last_error="Domain deleted or rule disabled before delivery completed",
+                lease_token=None,
+                lease_owner=None,
+                lease_until=None,
+                updated_at=now,
+            )
+        )
+        # 用户清空邮箱、管理员变更邮箱或全局开启邮箱验证后，已有待投递/租约过期的不可投递邮件通知
+        # 会被下方认领查询过滤；在此统一收口为 skipped，避免沦为永久僵尸记录并持续触发租约过期告警，
+        # 同时确保 cleanup.py 能够按终态策略正常清理通知及其关联的检查快照。
+        ineligible_email_rule_ids = (
+            select(NotificationRule.id)
+            .join(AppUser, AppUser.id == NotificationRule.user_id)
+            .where(
+                NotificationRule.channel == "email",
+                email_ineligible,
+            )
+        )
+        await self._session.execute(
+            update(NotificationOutbox)
+            .where(
+                NotificationOutbox.notification_rule_id.in_(ineligible_email_rule_ids),
+                or_(
+                    NotificationOutbox.status == "pending",
+                    and_(
+                        NotificationOutbox.status == "running",
+                        NotificationOutbox.lease_until.is_not(None),
+                        NotificationOutbox.lease_until <= now,
+                    ),
+                ),
+            )
+            .values(
+                status="skipped",
+                outcome="suppressed",
+                last_error="Recipient email is missing or unverified",
                 lease_token=None,
                 lease_owner=None,
                 lease_until=None,
@@ -233,23 +292,6 @@ class SqlAlchemyNotificationRuleRepository:
                 NotificationOutbox.available_at <= now,
             ),
             running_expired,
-        )
-        verification_value = await self._session.scalar(
-            select(GlobalSetting.value).where(
-                GlobalSetting.key == "email_verification_enabled"
-            )
-        )
-        email_verification_enabled = (
-            verification_value is not None
-            and verification_value.strip().lower() == "true"
-        )
-        email_eligible = (
-            and_(
-                AppUser.email.is_not(None),
-                AppUser.email_verified_at.is_not(None),
-            )
-            if email_verification_enabled
-            else AppUser.email.is_not(None)
         )
         row = (
             await self._session.execute(
