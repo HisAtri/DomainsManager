@@ -26,6 +26,7 @@ def response(record: NotificationRuleRecord) -> NotificationRuleResponse:
     return NotificationRuleResponse(
         id=record.id,
         domain_id=record.domain_id,
+        domain_name=record.domain_name,
         event_type=record.event_type,
         days_before=record.days_before,
         channel=record.channel,
@@ -51,6 +52,7 @@ def delivery_response(
     return NotificationDeliveryResponse(
         id=record.id,
         domain_id=record.domain_id,
+        domain_name=record.domain_name,
         event_type=record.event_type,
         channel=record.channel,
         status=record.status,

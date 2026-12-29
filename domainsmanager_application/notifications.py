@@ -63,6 +63,7 @@ class NotificationRuleRecord:
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+    domain_name: str | None = None
 
 
 class NotificationRuleRepository(Protocol):
@@ -102,6 +103,7 @@ class NotificationDeliveryRecord:
     response_status_code: int | None
     created_at: datetime
     updated_at: datetime
+    domain_name: str | None = None
 
 
 class NotificationOutboxRepository(Protocol):
@@ -303,25 +305,27 @@ class NotificationRuleService:
         channel_config: dict,
     ) -> NotificationRuleRecord:
         now = datetime.now(UTC)
-        record = NotificationRuleRecord(
-            uuid4(),
-            user_id,
-            domain_id,
-            event_type,
-            days_before,
-            channel,
-            webhook_name,
-            channel_config,
-            True,
-            now,
-            now,
-        )
         async with self._unit_of_work() as uow:
-            if (
-                domain_id is not None
-                and await uow.domains.get(user_id, domain_id) is None
-            ):
-                raise DomainNotFoundError("domain was not found")
+            domain_name: str | None = None
+            if domain_id is not None:
+                domain = await uow.domains.get(user_id, domain_id)
+                if domain is None:
+                    raise DomainNotFoundError("domain was not found")
+                domain_name = domain.name_unicode
+            record = NotificationRuleRecord(
+                uuid4(),
+                user_id,
+                domain_id,
+                event_type,
+                days_before,
+                channel,
+                webhook_name,
+                channel_config,
+                True,
+                now,
+                now,
+                domain_name=domain_name,
+            )
             await uow.notifications.add(record)
             await uow.commit()
         return record
@@ -351,11 +355,12 @@ class NotificationRuleService:
             existing = await uow.notifications.get(user_id, rule_id)
             if existing is None:
                 raise NotificationRuleNotFoundError("notification rule was not found")
-            if (
-                domain_id is not None
-                and await uow.domains.get(user_id, domain_id) is None
-            ):
-                raise DomainNotFoundError("domain was not found")
+            domain_name: str | None = None
+            if domain_id is not None:
+                domain = await uow.domains.get(user_id, domain_id)
+                if domain is None:
+                    raise DomainNotFoundError("domain was not found")
+                domain_name = domain.name_unicode
             updated = NotificationRuleRecord(
                 rule_id,
                 user_id,
@@ -368,6 +373,7 @@ class NotificationRuleService:
                 is_enabled,
                 existing.created_at,
                 now,
+                domain_name=domain_name,
             )
             await uow.notifications.update(updated)
             await uow.commit()
@@ -403,11 +409,12 @@ class NotificationRuleService:
                 str(webhook_url) if webhook_url else None,
                 webhook_name,
             )
-            if (
-                domain_id is not None
-                and await uow.domains.get(user_id, domain_id) is None
-            ):
-                raise DomainNotFoundError("domain was not found")
+            domain_name: str | None = None
+            if domain_id is not None:
+                domain = await uow.domains.get(user_id, domain_id)
+                if domain is None:
+                    raise DomainNotFoundError("domain was not found")
+                domain_name = domain.name_unicode
             updated = NotificationRuleRecord(
                 rule_id,
                 user_id,
@@ -420,6 +427,7 @@ class NotificationRuleService:
                 is_enabled,
                 existing.created_at,
                 now,
+                domain_name=domain_name,
             )
             await uow.notifications.update(updated)
             await uow.commit()

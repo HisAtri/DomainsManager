@@ -31,34 +31,61 @@ class SqlAlchemyNotificationRuleRepository:
     async def list(
         self, user_id: UUID, domain_id: UUID | None
     ) -> list[NotificationRuleRecord]:
-        statement = select(NotificationRule).where(
-            NotificationRule.user_id == user_id, NotificationRule.deleted_at.is_(None)
+        # 直接左连接未软删除域名返回展示名称，避免前端为了反查域名而全量拉取域名列表。
+        statement = (
+            select(NotificationRule, ManagedDomain.name_unicode)
+            .outerjoin(
+                ManagedDomain,
+                and_(
+                    ManagedDomain.id == NotificationRule.managed_domain_id,
+                    ManagedDomain.deleted_at.is_(None),
+                ),
+            )
+            .where(
+                NotificationRule.user_id == user_id,
+                NotificationRule.deleted_at.is_(None),
+            )
         )
         if domain_id is not None:
             statement = statement.where(NotificationRule.managed_domain_id == domain_id)
         rows = (
-            (
-                await self._session.execute(
-                    statement.order_by(NotificationRule.created_at)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        return [self._record(row) for row in rows]
+            await self._session.execute(statement.order_by(NotificationRule.created_at))
+        ).all()
+        return [self._record(row, domain_name) for row, domain_name in rows]
 
     async def get(
         self, user_id: UUID, rule_id: UUID, *, for_update: bool = False
     ) -> NotificationRuleRecord | None:
-        statement = select(NotificationRule).where(
-            NotificationRule.id == rule_id,
-            NotificationRule.user_id == user_id,
-            NotificationRule.deleted_at.is_(None),
-        )
         if for_update:
-            statement = statement.with_for_update()
-        row = (await self._session.execute(statement)).scalar_one_or_none()
-        return self._record(row) if row is not None else None
+            # PostgreSQL 禁止对 OUTER JOIN 的可空侧使用 FOR UPDATE，加锁读只锁定规则表。
+            statement = (
+                select(NotificationRule)
+                .where(
+                    NotificationRule.id == rule_id,
+                    NotificationRule.user_id == user_id,
+                    NotificationRule.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            row = (await self._session.execute(statement)).scalar_one_or_none()
+            return self._record(row) if row is not None else None
+        statement = (
+            select(NotificationRule, ManagedDomain.name_unicode)
+            .outerjoin(
+                ManagedDomain,
+                and_(
+                    ManagedDomain.id == NotificationRule.managed_domain_id,
+                    ManagedDomain.deleted_at.is_(None),
+                ),
+            )
+            .where(
+                NotificationRule.id == rule_id,
+                NotificationRule.user_id == user_id,
+                NotificationRule.deleted_at.is_(None),
+            )
+        )
+        result = (await self._session.execute(statement)).one_or_none()
+        return self._record(result[0], result[1]) if result is not None else None
 
     async def add(self, record: NotificationRuleRecord) -> None:
         self._session.add(
@@ -126,10 +153,21 @@ class SqlAlchemyNotificationRuleRepository:
     ) -> list[NotificationDeliveryRecord]:
         rows = (
             await self._session.execute(
-                select(NotificationOutbox, NotificationRule.channel)
+                select(
+                    NotificationOutbox,
+                    NotificationRule.channel,
+                    ManagedDomain.name_unicode,
+                )
                 .join(
                     NotificationRule,
                     NotificationRule.id == NotificationOutbox.notification_rule_id,
+                )
+                .outerjoin(
+                    ManagedDomain,
+                    and_(
+                        ManagedDomain.id == NotificationOutbox.managed_domain_id,
+                        ManagedDomain.deleted_at.is_(None),
+                    ),
                 )
                 .where(NotificationRule.user_id == user_id)
                 .order_by(NotificationOutbox.created_at.desc())
@@ -153,8 +191,9 @@ class SqlAlchemyNotificationRuleRepository:
                 response_status_code=outbox.response_status_code,
                 created_at=as_utc(outbox.created_at),
                 updated_at=as_utc(outbox.updated_at),
+                domain_name=domain_name,
             )
-            for outbox, channel in rows
+            for outbox, channel, domain_name in rows
         ]
 
     async def claim_outbox(
@@ -466,7 +505,9 @@ class SqlAlchemyNotificationRuleRepository:
         return result.rowcount == 1
 
     @staticmethod
-    def _record(row: NotificationRule) -> NotificationRuleRecord:
+    def _record(
+        row: NotificationRule, domain_name: str | None = None
+    ) -> NotificationRuleRecord:
         return NotificationRuleRecord(
             row.id,
             row.user_id,
@@ -480,4 +521,5 @@ class SqlAlchemyNotificationRuleRepository:
             as_utc(row.created_at),
             as_utc(row.updated_at),
             as_utc(row.deleted_at) if row.deleted_at else None,
+            domain_name,
         )

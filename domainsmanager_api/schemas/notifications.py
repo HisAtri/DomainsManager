@@ -62,6 +62,7 @@ class UpdateNotificationRuleRequest(BaseModel):
 class NotificationRuleResponse(BaseModel):
     id: UUID
     domain_id: UUID | None
+    domain_name: str | None = None
     event_type: str
     days_before: int | None
     channel: str
@@ -75,6 +76,7 @@ class NotificationRuleResponse(BaseModel):
 class NotificationDeliveryResponse(BaseModel):
     id: UUID
     domain_id: UUID
+    domain_name: str | None = None
     event_type: str
     channel: str
     status: Literal["pending", "running", "sent", "dead_letter", "skipped"]

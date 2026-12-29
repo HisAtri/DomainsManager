@@ -4,9 +4,10 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { date, errorText } from "./app-format";
 import { Notify, ConfirmActionButton, Loading, EmptyState } from "./app-ui";
+import { DomainPicker } from "./domain-picker";
 import { SelectMenu } from "./select-menu";
 import { useSiteConfig } from "./site-config";
-import type { Domain, NotificationDelivery, NotificationRule } from "./types";
+import type { NotificationDelivery, NotificationRule } from "./types";
 
 function NotificationStatus({ status }: { status: NotificationDelivery["status"] }) {
   const label = { pending: "等待发送", running: "发送中", sent: "已发送", dead_letter: "发送失败", skipped: "已跳过" }[status];
@@ -67,7 +68,6 @@ export function NotificationsPage({ onMessage }: { onMessage: Notify }) {
   const [rules, setRules] = useState<NotificationRule[] | null>(null);
   const [deliveries, setDeliveries] = useState<NotificationDelivery[] | null>(null);
   const [deliveriesBusy, setDeliveriesBusy] = useState(false);
-  const [domains, setDomains] = useState<Domain[]>([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<NotificationRule | null>(null);
   const [actionId, setActionId] = useState<string | null>(null);
@@ -88,25 +88,7 @@ export function NotificationsPage({ onMessage }: { onMessage: Notify }) {
 
   useEffect(() => {
     loadRules();
-    // 分页拉取全部有效域名，避免域名超过 100 条时规则与发送记录缺少域名名称。
-    let cancelled = false;
-    (async () => {
-      try {
-        const all: Domain[] = [];
-        for (let pageNum = 1; pageNum <= 20; pageNum += 1) {
-          const result = await api.domains({ page: pageNum, page_size: 100, sort: "name" });
-          all.push(...result.items);
-          if (all.length >= result.total || !result.items.length) break;
-        }
-        if (!cancelled) setDomains(all);
-      } catch (error) {
-        if (!cancelled) onMessage(errorText(error), "error");
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [loadRules, onMessage]);
+  }, [loadRules]);
 
   useEffect(() => {
     if (tab === "deliveries") loadDeliveries();
@@ -170,18 +152,16 @@ export function NotificationsPage({ onMessage }: { onMessage: Notify }) {
       {tab === "rules" ? (
         <NotificationRules
           rules={rules}
-          domains={domains}
           actionId={actionId}
           onEdit={setEditing}
           onToggle={changeEnabled}
           onDelete={removeRule}
         />
       ) : (
-        <NotificationDeliveries deliveries={deliveries} domains={domains} busy={deliveriesBusy} onRefresh={loadDeliveries} />
+        <NotificationDeliveries deliveries={deliveries} busy={deliveriesBusy} onRefresh={loadDeliveries} />
       )}
       <NotificationRuleDialog
         open={open}
-        domains={domains}
         onOpenChange={setOpen}
         onCreated={() => {
           setOpen(false);
@@ -192,7 +172,6 @@ export function NotificationsPage({ onMessage }: { onMessage: Notify }) {
       />
       <EditNotificationRuleDialog
         rule={editing}
-        domains={domains}
         onOpenChange={(value) => {
           if (!value) setEditing(null);
         }}
@@ -209,20 +188,17 @@ export function NotificationsPage({ onMessage }: { onMessage: Notify }) {
 
 function NotificationRules({
   rules,
-  domains,
   actionId,
   onEdit,
   onToggle,
   onDelete,
 }: {
   rules: NotificationRule[] | null;
-  domains: Domain[];
   actionId: string | null;
   onEdit: (rule: NotificationRule) => void;
   onToggle: (rule: NotificationRule) => void;
   onDelete: (rule: NotificationRule) => Promise<void> | void;
 }) {
-  const domainName = (id: string) => domains.find((domain) => domain.id === id)?.identity.unicode_name || "指定域名";
   return (
     <section className="panel notification-panel">
       {!rules ? (
@@ -247,7 +223,7 @@ function NotificationRules({
             <tbody>
               {rules.map((rule) => (
                 <tr key={rule.id}>
-                  <td>{rule.domain_id ? domainName(rule.domain_id) : "全部域名"}</td>
+                  <td>{rule.domain_id ? rule.domain_name || "已删除域名" : "全部域名"}</td>
                   <td>{notificationEventLabel(rule.event_type)}</td>
                   <td>{rule.event_type === "domain.expiration_warning" ? `到期前 ${rule.days_before} 天` : "触发时通知"}</td>
                   <td>{rule.channel === "email" ? "邮件" : "Webhook"}</td>
@@ -292,16 +268,13 @@ function NotificationRules({
 
 function NotificationDeliveries({
   deliveries,
-  domains,
   busy,
   onRefresh,
 }: {
   deliveries: NotificationDelivery[] | null;
-  domains: Domain[];
   busy: boolean;
   onRefresh: () => void;
 }) {
-  const domainNames = new Map(domains.map((domain) => [domain.id, domain.identity.unicode_name]));
   return (
     <section className="panel notification-panel">
       <div className="list-toolbar">
@@ -339,7 +312,7 @@ function NotificationDeliveries({
                     <td>
                       <NotificationStatus status={delivery.status} />
                     </td>
-                    <td>{domainNames.get(delivery.domain_id) || "已删除域名"}</td>
+                    <td>{delivery.domain_name || "已删除域名"}</td>
                     <td>{notificationEventLabel(delivery.event_type)}</td>
                     <td>{delivery.channel === "email" ? "邮件" : "Webhook"}</td>
                     <td>{delivery.attempt_count}</td>
@@ -359,18 +332,17 @@ function NotificationDeliveries({
 
 function EditNotificationRuleDialog({
   rule,
-  domains,
   onOpenChange,
   onSaved,
 }: {
   rule: NotificationRule | null;
-  domains: Domain[];
   onOpenChange: (value: boolean) => void;
   onSaved: () => void;
   onMessage: Notify;
 }) {
   const [scope, setScope] = useState<"all" | "domain">("all");
   const [domainId, setDomainId] = useState("");
+  const [domainName, setDomainName] = useState("");
   const [eventType, setEventType] = useState<NotificationRule["event_type"]>("domain.expiration_warning");
   const [daysBefore, setDaysBefore] = useState("30");
   const [channel, setChannel] = useState<NotificationRule["channel"]>("email");
@@ -383,6 +355,7 @@ function EditNotificationRuleDialog({
     if (!rule) return;
     setScope(rule.domain_id ? "domain" : "all");
     setDomainId(rule.domain_id || "");
+    setDomainName(rule.domain_name || "");
     setEventType(rule.event_type);
     setDaysBefore(String(rule.days_before ?? 30));
     setChannel(rule.channel);
@@ -450,18 +423,18 @@ function EditNotificationRuleDialog({
               />
             </label>
             {scope === "domain" && (
-              <label className="field-label">
+              <div className="field-label">
                 域名
-                <SelectMenu
-                  aria-label="选择域名"
+                <DomainPicker
+                  ariaLabel="选择域名"
                   value={domainId}
-                  onChange={setDomainId}
-                  options={[
-                    { value: "", label: "请选择域名" },
-                    ...domains.map((domain) => ({ value: domain.id, label: domain.identity.unicode_name })),
-                  ]}
+                  selectedName={domainName}
+                  onChange={(nextId, nextName) => {
+                    setDomainId(nextId);
+                    setDomainName(nextName);
+                  }}
                 />
-              </label>
+              </div>
             )}
             <label className="field-label">
               通知事件
@@ -548,19 +521,18 @@ function EditNotificationRuleDialog({
 
 function NotificationRuleDialog({
   open,
-  domains,
   onOpenChange,
   onCreated,
   onMessage,
 }: {
   open: boolean;
-  domains: Domain[];
   onOpenChange: (value: boolean) => void;
   onCreated: () => void;
   onMessage: Notify;
 }) {
   const [scope, setScope] = useState<"all" | "domain">("all");
   const [domainId, setDomainId] = useState("");
+  const [domainName, setDomainName] = useState("");
   const [eventType, setEventType] = useState<NotificationRule["event_type"]>("domain.expiration_warning");
   const [daysBefore, setDaysBefore] = useState("30");
   const [channel, setChannel] = useState<NotificationRule["channel"]>("email");
@@ -573,6 +545,7 @@ function NotificationRuleDialog({
     if (!open) {
       setScope("all");
       setDomainId("");
+      setDomainName("");
       setEventType("domain.expiration_warning");
       setDaysBefore("30");
       setChannel("email");
@@ -639,18 +612,18 @@ function NotificationRuleDialog({
               />
             </label>
             {scope === "domain" && (
-              <label className="field-label">
+              <div className="field-label">
                 域名
-                <SelectMenu
-                  aria-label="选择域名"
+                <DomainPicker
+                  ariaLabel="选择域名"
                   value={domainId}
-                  onChange={setDomainId}
-                  options={[
-                    { value: "", label: "请选择域名" },
-                    ...domains.map((domain) => ({ value: domain.id, label: domain.identity.unicode_name })),
-                  ]}
+                  selectedName={domainName}
+                  onChange={(nextId, nextName) => {
+                    setDomainId(nextId);
+                    setDomainName(nextName);
+                  }}
                 />
-              </label>
+              </div>
             )}
             <label className="field-label">
               通知事件

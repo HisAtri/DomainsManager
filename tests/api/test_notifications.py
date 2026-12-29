@@ -315,3 +315,124 @@ async def test_notification_rule_list_filters_by_domain_id(tmp_path: Path) -> No
             headers=owner_headers,
         )
         assert foreign.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_notification_rules_and_deliveries_include_domain_name(
+    tmp_path: Path,
+) -> None:
+    from uuid import UUID, uuid4
+
+    from domainsmanager_persistence.db import create_engine
+
+    database = tmp_path / "domain-names.db"
+    db_config = sqlite_database(database)
+    await run_migrations(db_config)
+    await seed_global_settings(db_config, registration_enabled=True)
+    settings = Settings(
+        _env_file=None,
+        database_type="sqlite",
+        database_path=str(database),
+        jwt_secret_key="x",
+        refresh_token_pepper="y",
+    )
+    with TestClient(create_app(settings)) as client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={"username": "domainname", "password": "123456"},
+        )
+        headers = {
+            "Authorization": f"Bearer {registered.json()['tokens']['access_token']}"
+        }
+        domain = client.post(
+            "/api/v1/domains", json={"name": "alpha.com"}, headers=headers
+        ).json()["domain"]
+
+        created = client.post(
+            "/api/v1/notification-rules",
+            json={
+                "domain_id": domain["id"],
+                "event_type": "domain.status_changed",
+                "channel": "email",
+            },
+            headers=headers,
+        )
+        assert created.status_code == 201
+        assert created.json()["domain_name"] == "alpha.com"
+        rule_id = created.json()["id"]
+
+        fetched = client.get(f"/api/v1/notification-rules/{rule_id}", headers=headers)
+        assert fetched.status_code == 200
+        assert fetched.json()["domain_name"] == "alpha.com"
+
+        updated = client.patch(
+            f"/api/v1/notification-rules/{rule_id}",
+            json={"enabled": False},
+            headers=headers,
+        )
+        assert updated.status_code == 200
+        assert updated.json()["domain_name"] == "alpha.com"
+
+        global_rule = client.post(
+            "/api/v1/notification-rules",
+            json={"event_type": "domain.query_failed", "channel": "email"},
+            headers=headers,
+        )
+        assert global_rule.status_code == 201
+        assert global_rule.json()["domain_name"] is None
+
+        engine = create_engine(sqlite_database(database))
+        now = datetime.now(UTC)
+        try:
+            async with engine.begin() as connection:
+                check_id = uuid4()
+                await connection.execute(
+                    DomainCheck.__table__.insert().values(
+                        id=check_id,
+                        managed_domain_id=UUID(domain["id"]),
+                        checked_at=now,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=now,
+                    )
+                )
+                await connection.execute(
+                    NotificationOutbox.__table__.insert().values(
+                        id=uuid4(),
+                        notification_rule_id=UUID(rule_id),
+                        managed_domain_id=UUID(domain["id"]),
+                        domain_check_id=check_id,
+                        event_type="domain.status_changed",
+                        deduplication_key=f"{rule_id}:{domain['id']}:1",
+                        payload={"domain": "alpha.com"},
+                        status="sent",
+                        attempt_count=1,
+                        available_at=now,
+                        sent_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+        finally:
+            await engine.dispose()
+
+        deliveries = client.get(
+            "/api/v1/notification-rules/deliveries", headers=headers
+        )
+        assert deliveries.status_code == 200
+        assert deliveries.json()[0]["domain_name"] == "alpha.com"
+
+        deleted = client.delete(f"/api/v1/domains/{domain['id']}", headers=headers)
+        assert deleted.status_code == 204
+
+        listed_after_delete = client.get("/api/v1/notification-rules", headers=headers)
+        assert listed_after_delete.status_code == 200
+        by_id = {item["id"]: item for item in listed_after_delete.json()}
+        assert by_id[rule_id]["domain_name"] is None
+
+        deliveries_after_delete = client.get(
+            "/api/v1/notification-rules/deliveries", headers=headers
+        )
+        assert deliveries_after_delete.status_code == 200
+        assert deliveries_after_delete.json()[0]["domain_name"] is None
