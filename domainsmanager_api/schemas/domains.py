@@ -119,4 +119,4 @@ class DomainStatsResponse(StrictModel):
     monitored: int = Field(ge=0)
     expiring: int = Field(ge=0)
     expired: int = Field(ge=0)
-    warning_days: int = Field(ge=0, le=365)
+    warning_days: int = Field(ge=1, le=365)

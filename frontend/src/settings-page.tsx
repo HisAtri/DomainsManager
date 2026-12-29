@@ -67,21 +67,16 @@ export function SettingsPage({
   // 到期提醒天数保留用户输入草稿，在保存时统一解析校验，避免边输入逗号边被改写导致光标跳动。
   const saveDefaults = async () => {
     if (!settings || defaultsBusy) return;
-    const parsedDays = Array.from(
-      new Set(
-        warningDaysInput
-          .split(/[,，\s]+/)
-          .filter(Boolean)
-          .map((item) => Number(item))
-          .filter((item) => Number.isInteger(item) && item >= 0 && item <= 365),
-      ),
-    )
-      .sort((a, b) => b - a)
-      .slice(0, 10);
-    if (!parsedDays.length) {
-      onMessage("请至少填写一个 0 至 365 之间的提醒天数。", "error");
+    const rawTokens = warningDaysInput.split(/[,，\s]+/).filter(Boolean);
+    const parsedNumbers = rawTokens.map((item) => Number(item));
+    // 提醒天数前后端统一只接受 1 至 365 的正整数，避免输入 0 或非法值被静默丢弃造成前后端口径不一致。
+    if (!rawTokens.length || parsedNumbers.some((item) => !Number.isInteger(item) || item < 1 || item > 365)) {
+      onMessage("请填写 1 至 365 之间的正整数提醒天数。", "error");
       return;
     }
+    const parsedDays = Array.from(new Set(parsedNumbers))
+      .sort((a, b) => b - a)
+      .slice(0, 10);
     setDefaultsBusy(true);
     try {
       const updated = await api.updateSettings({
@@ -210,7 +205,7 @@ export function SettingsPage({
               <div className="personal-setting-row">
                 <div className="personal-setting-copy">
                   <b>到期提醒天数</b>
-                  <small>用逗号分隔，例如 30, 7, 1。列表与仪表盘会按最大天数高亮。</small>
+                  <small>填写 1 至 365 之间的正整数，用逗号分隔，例如 30, 7, 1。列表与仪表盘会按最大天数高亮。</small>
                 </div>
                 <div className="personal-setting-control">
                   <input

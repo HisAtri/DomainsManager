@@ -319,6 +319,8 @@ async def test_invalid_settings_are_rejected_before_persistence(tmp_path: Path) 
             {"timezone": None},
             {"timezone": "Not/A-Timezone"},
             {"expiration_warning_days": [7, 7]},
+            {"expiration_warning_days": [0]},
+            {"expiration_warning_days": [30, 0]},
         ):
             response = client.patch(
                 "/api/v1/auth/me/settings",

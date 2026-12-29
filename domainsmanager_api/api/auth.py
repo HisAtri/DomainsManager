@@ -888,6 +888,19 @@ async def change_password(
     return token_response(tokens)
 
 
+def _settings_from_preferences(preferences: dict[str, object]) -> UserSettings:
+    # 历史版本曾允许保存 0 天；读取已落库偏好时过滤非正整数，避免老数据触发 500，同时写入仍由 UserSettingsPatch 严格拦截。
+    normalized = dict(preferences)
+    raw_days = normalized.get("expiration_warning_days")
+    if isinstance(raw_days, list):
+        normalized["expiration_warning_days"] = [
+            item
+            for item in raw_days
+            if isinstance(item, int) and not isinstance(item, bool) and item > 0
+        ]
+    return UserSettings.model_validate(normalized)
+
+
 @router.get(
     "/me/settings",
     response_model=UserSettings,
@@ -895,7 +908,7 @@ async def change_password(
     tags=["Current user"],
 )
 async def get_settings(current: CurrentUserDependency) -> UserSettings:
-    return UserSettings.model_validate(current.user.preferences)
+    return _settings_from_preferences(current.user.preferences)
 
 
 @router.patch(
@@ -924,11 +937,11 @@ async def update_settings(
                 "message": "settings cannot be null",
             },
         )
-    existing = UserSettings.model_validate(current.user.preferences)
+    existing = _settings_from_preferences(current.user.preferences)
     updated = UserSettings.model_validate({**existing.model_dump(), **supplied})
     user = await auth.update_settings(
         current.user.id,
         updated.model_dump(),
         context,
     )
-    return UserSettings.model_validate(user.preferences)
+    return _settings_from_preferences(user.preferences)

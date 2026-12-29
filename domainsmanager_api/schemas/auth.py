@@ -44,7 +44,7 @@ class UserSettings(StrictModel):
     locale: Literal["zh-CN", "en-US"] = "zh-CN"
     timezone: str = Field(default="UTC", min_length=1, max_length=64)
     default_monitor_enabled: bool = True
-    expiration_warning_days: list[Annotated[int, Field(ge=0, le=365)]] = Field(
+    expiration_warning_days: list[Annotated[int, Field(ge=1, le=365)]] = Field(
         default_factory=list,
         max_length=10,
     )
@@ -70,7 +70,7 @@ class UserSettingsPatch(StrictModel):
     locale: Literal["zh-CN", "en-US"] | None = None
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
     default_monitor_enabled: bool | None = None
-    expiration_warning_days: list[Annotated[int, Field(ge=0, le=365)]] | None = Field(
+    expiration_warning_days: list[Annotated[int, Field(ge=1, le=365)]] | None = Field(
         default=None, max_length=10
     )
 

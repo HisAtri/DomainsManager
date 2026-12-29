@@ -49,7 +49,11 @@ export const daysUntil = (value: string | null, now = new Date()) => {
   if (Number.isNaN(target.getTime())) return null;
   return calendarDayNumber(target, activeTimeZone) - calendarDayNumber(now, activeTimeZone);
 };
-export const warningThreshold = (days: number[] | undefined) => (days && days.length ? Math.max(...days) : 30);
+// 与后端 warning_days_from_preferences 保持同一口径，仅采纳正整数并回退默认 30 天。
+export const warningThreshold = (days: number[] | undefined) => {
+  const positive = days?.filter((day) => Number.isInteger(day) && day > 0) ?? [];
+  return positive.length ? Math.max(...positive) : 30;
+};
 export const expiryClass = (remaining: number | null, warning = 30) =>
   remaining === null ? "" : remaining < 0 ? "expiry-expired" : remaining <= warning ? "expiry-warning" : "";
 export const expirationLabel: Record<Domain["expiration_status"], string> = {
