@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 from domainsmanager_lookup._internal.whois_profiles.base import WhoisProfile
 from domainsmanager_lookup._internal.whois_profiles.key_value import (
@@ -47,13 +47,19 @@ class JpWhoisParser(KeyValueWhoisParser):
             if candidate.endswith("(JST)"):
                 ts = candidate[: -len("(JST)")].strip()
                 try:
-                    return datetime.strptime(ts, "%Y/%m/%d %H:%M:%S").replace(
-                        tzinfo=_JST
+                    return (
+                        datetime.strptime(ts, "%Y/%m/%d %H:%M:%S")
+                        .replace(tzinfo=_JST)
+                        .astimezone(UTC)
                     )
                 except ValueError:
                     pass
             try:
-                return datetime.strptime(candidate, "%Y/%m/%d").replace(tzinfo=_JST)
+                return (
+                    datetime.strptime(candidate, "%Y/%m/%d")
+                    .replace(tzinfo=_JST)
+                    .astimezone(UTC)
+                )
             except ValueError:
                 pass
         return super().parse_date(value)

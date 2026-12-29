@@ -325,8 +325,10 @@ Registration Service Provider: Example Registrar
         )
         self.assertEqual(result.status, WhoisResponseStatus.FOUND)
         self.assertEqual(
-            result.info.dates.expires_at.utcoffset().total_seconds(), 28800
+            result.info.dates.expires_at,
+            datetime(2027, 12, 19, 11, 23, 53, tzinfo=UTC),
         )
+        self.assertIs(result.info.dates.expires_at.tzinfo, UTC)
         self.assertEqual(result.info.nameservers, ["ns1.example.tw", "ns2.example.tw"])
 
 

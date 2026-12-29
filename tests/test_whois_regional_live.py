@@ -175,8 +175,10 @@ changed: 2019-11-07 12:33:55 +02:00
     assert result.status == WhoisResponseStatus.FOUND
     assert result.info.domain == "internet.ee"
     assert result.info.registrar.name == "Zone Media OÜ"
-    assert result.info.dates.registered_at.year == 2010
-    assert result.info.dates.registered_at.utcoffset().total_seconds() == 10800
+    assert result.info.dates.registered_at == datetime(
+        2010, 8, 10, 13, 43, 38, tzinfo=UTC
+    )
+    assert result.info.dates.registered_at.tzinfo is UTC
     assert result.info.dates.updated_at.year == 2025
     assert result.info.dates.expires_at.year == 2030
     assert result.info.nameservers == ["b.tld.ee", "c.tld.ee"]

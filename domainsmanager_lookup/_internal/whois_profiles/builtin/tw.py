@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 
 from domainsmanager_lookup._internal.whois_profiles.base import WhoisProfile
 from domainsmanager_lookup._internal.whois_profiles.key_value import (
@@ -41,7 +41,9 @@ class TwWhoisParser(KeyValueWhoisParser):
         if match:
             try:
                 offset = int(match.group(2))
-                return datetime.fromisoformat(f"{match.group(1)}{offset:+03d}:00")
+                return datetime.fromisoformat(
+                    f"{match.group(1)}{offset:+03d}:00"
+                ).astimezone(UTC)
             except ValueError:
                 return None
         return super().parse_date(value)

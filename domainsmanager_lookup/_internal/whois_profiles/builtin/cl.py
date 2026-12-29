@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 from domainsmanager_lookup._internal.whois_profiles.base import WhoisProfile
 from domainsmanager_lookup._internal.whois_profiles.key_value import (
@@ -20,8 +20,10 @@ class ClWhoisParser(KeyValueWhoisParser):
             parts = value.strip().rsplit(" ", 1)
             if len(parts) == 2 and parts[1] in _CL_TIMEZONES:
                 try:
-                    return datetime.strptime(parts[0], "%Y-%m-%d %H:%M:%S").replace(
-                        tzinfo=_CL_TIMEZONES[parts[1]]
+                    return (
+                        datetime.strptime(parts[0], "%Y-%m-%d %H:%M:%S")
+                        .replace(tzinfo=_CL_TIMEZONES[parts[1]])
+                        .astimezone(UTC)
                     )
                 except ValueError:
                     pass

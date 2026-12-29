@@ -57,8 +57,10 @@ class P0AndReusableWhoisProfileTests(unittest.TestCase):
         self.assertEqual(generic.info.dates.registered_at.year, 2001)
         self.assertEqual(generic.info.dates.expires_at.year, 2027)
         self.assertEqual(
-            generic.info.dates.updated_at.utcoffset().total_seconds(), 9 * 3600
+            generic.info.dates.updated_at,
+            datetime(2026, 2, 28, 16, 5, 3, tzinfo=UTC),
         )
+        self.assertIs(generic.info.dates.updated_at.tzinfo, UTC)
         self.assertTrue(generic.info.dnssec.enabled)
         self.assertEqual(generic.info.nameservers, ["ns1.jprs.jp", "ns2.jprs.jp"])
 
@@ -135,8 +137,10 @@ Name server: a.nic.cl (190.124.27.10)
         self.assertEqual(cl.status, WhoisResponseStatus.FOUND)
         self.assertEqual(cl.info.dates.expires_at.year, 2030)
         self.assertEqual(
-            cl.info.dates.expires_at.utcoffset().total_seconds(), -3 * 3600
+            cl.info.dates.expires_at,
+            datetime(2030, 2, 9, 0, 0, tzinfo=UTC),
         )
+        self.assertIs(cl.info.dates.expires_at.tzinfo, UTC)
         self.assertEqual(cl.info.nameservers, ["a.nic.cl"])
 
         # .tr

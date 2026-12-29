@@ -66,7 +66,11 @@ Changed: 2018-03-12T21:44:25+01:00
                 "ns4.google.com",
             ],
         )
-        self.assertEqual(result.info.dates.updated_at.utcoffset().total_seconds(), 3600)
+        self.assertEqual(
+            result.info.dates.updated_at,
+            datetime(2018, 3, 12, 20, 44, 25, tzinfo=UTC),
+        )
+        self.assertIs(result.info.dates.updated_at.tzinfo, UTC)
 
     def test_br_parser_matches_live_registro_br_response(self):
         result = self.parse(

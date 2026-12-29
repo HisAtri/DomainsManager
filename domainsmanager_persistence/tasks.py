@@ -1206,13 +1206,22 @@ class SqlAlchemyTaskRepository:
 
     @staticmethod
     def _snapshot_datetime(value: object) -> datetime | None:
+        """将快照时间统一归一化为 UTC aware datetime。
+
+        SQLite 写入 DateTime(timezone=True) 时会剥离时区偏移，若不先折算为 UTC 会导致时间静默漂移；
+        同时对无时区输入按既有约定补齐 UTC，避免与 aware 时间比较时抛出 TypeError。
+        """
         if value is None:
             return None
         if isinstance(value, datetime):
-            return value
-        if isinstance(value, str):
-            return datetime.fromisoformat(value)
-        raise TypeError("snapshot datetime fields must be RFC 3339 timestamps")
+            parsed = value
+        elif isinstance(value, str):
+            parsed = datetime.fromisoformat(value)
+        else:
+            raise TypeError("snapshot datetime fields must be RFC 3339 timestamps")
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     @staticmethod
     def _task_record(task: DomainRefreshTask, domain_name: str) -> RefreshTaskRecord:

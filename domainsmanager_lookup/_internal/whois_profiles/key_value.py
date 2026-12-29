@@ -225,7 +225,7 @@ class KeyValueWhoisParser(WhoisResponseParser):
             return None
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
-        return parsed
+        return parsed.astimezone(UTC)
 
     @staticmethod
     def parse_dnssec(value: str | None) -> bool | None:

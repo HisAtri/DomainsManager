@@ -166,4 +166,4 @@ class WhoisParser:
             return None
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
-        return parsed
+        return parsed.astimezone(UTC)

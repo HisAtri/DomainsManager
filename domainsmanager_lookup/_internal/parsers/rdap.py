@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import idna
@@ -377,5 +377,6 @@ class RdapParser:
         except ValueError:
             return None
         # RDAP 的 eventDate 是 RFC 3339 时间，必须包含 UTC 偏移。拒绝无时区值也能
-        # 避免重复事件排序时比较 naive/aware datetime 导致 TypeError。
-        return parsed if parsed.tzinfo is not None else None
+        # 避免重复事件排序时比较 naive/aware datetime 导致 TypeError；同时统一折算为 UTC，
+        # 保证内部流转、缓存序列化与持久化口径一致。
+        return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
