@@ -45,7 +45,7 @@ def delivery_response(
         response_status = (
             str(record.response_status_code)
             if 200 <= record.response_status_code < 300
-            or record.response_status_code in {301, 302, 429}
+            or record.response_status_code in {301, 302, 303, 307, 308, 429}
             else f"{record.response_status_code // 100}**"
         )
     return NotificationDeliveryResponse(

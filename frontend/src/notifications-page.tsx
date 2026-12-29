@@ -32,7 +32,8 @@ const notificationEventLabel = (event: NotificationRule["event_type"]) =>
 // 通知发送结果严格按 outcome 枚举映射，绝不回退展示后端原始 failure_reason。
 const notificationDeliveryResult = (delivery: NotificationDelivery) => {
   if (delivery.outcome === "success") return delivery.response_status ? `HTTP ${delivery.response_status} · 发送成功` : "发送成功";
-  if (delivery.outcome === "redirect_rejected") return `${delivery.response_status || "301/302"} · 已拒绝重定向`;
+  if (delivery.outcome === "blocked_destination") return "目标地址被出站策略拦截";
+  if (delivery.outcome === "redirect_rejected") return `${delivery.response_status || "3xx"} · 已拒绝重定向`;
   if (delivery.outcome === "rate_limited") return "429 · 超过速率限制";
   if (delivery.outcome === "http_error") {
     return delivery.response_status ? `HTTP ${delivery.response_status} · 目标服务返回错误` : "目标服务返回错误";

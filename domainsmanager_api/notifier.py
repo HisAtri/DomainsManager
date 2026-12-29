@@ -19,6 +19,11 @@ from domainsmanager_api.email_renderer import (
 )
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
 from domainsmanager_api.runtime_policies import RuntimePolicies
+from domainsmanager_api.webhook_egress import (
+    WebhookDestinationBlockedError,
+    WebhookDirectTransport,
+    WebhookEgressPolicy,
+)
 from domainsmanager_application.notifications import (
     NotificationDeliveryFailure,
     NotificationDeliveryResult,
@@ -51,6 +56,7 @@ async def delivery_settings(
                 )
             ).scalars()
         }
+    default_policies = RuntimePolicies().model_dump()
     values: dict[str, object] = {}
     for key, raw in rows.items():
         definition = GLOBAL_SETTING_BY_KEY.get(key)
@@ -67,9 +73,12 @@ async def delivery_settings(
             values[key] = float(raw)
         elif definition.kind == "choice":
             values[key] = raw
+        elif definition.kind == "string":
+            # 与 resources.py 保持一致：非空 str 字段（如被管理员清空的黑名单）保留 ""，避免转为 None 触发校验失败。
+            values[key] = raw or None if default_policies.get(key) is None else raw
         else:
             values[key] = raw or None
-    return RuntimePolicies.model_validate({**RuntimePolicies().model_dump(), **values})
+    return RuntimePolicies.model_validate({**default_policies, **values})
 
 
 async def deliver(
@@ -85,15 +94,24 @@ async def deliver(
                 "Webhook endpoint is not configured",
                 retryable=False,
             )
+        client_kwargs: dict[str, object] = {
+            "trust_env": False,
+            "verify": True,
+            "follow_redirects": False,
+            "timeout": policies.notification_delivery_timeout_seconds,
+        }
+        if policies.webhook_proxy_url:
+            # 代理模式下完全交由代理端解析与转发，本地不做 DNS 查询与目标 IP 拦截。
+            client_kwargs["proxy"] = policies.webhook_proxy_url
+        else:
+            egress_policy = WebhookEgressPolicy.from_raw(
+                blocked_cidrs=policies.webhook_blocked_cidrs,
+                allowed_cidrs=policies.webhook_allowed_cidrs,
+            )
+            client_kwargs["transport"] = WebhookDirectTransport(egress_policy)
         try:
             async with (
-                httpx.AsyncClient(
-                    proxy=policies.webhook_proxy_url or None,
-                    trust_env=False,
-                    verify=True,
-                    follow_redirects=False,
-                    timeout=policies.notification_delivery_timeout_seconds,
-                ) as client,
+                httpx.AsyncClient(**client_kwargs) as client,
                 client.stream(
                     "POST",
                     url,
@@ -105,6 +123,12 @@ async def deliver(
                 retry_after = (
                     response.headers.get("Retry-After") if status_code == 429 else None
                 )
+        except WebhookDestinationBlockedError as error:
+            raise NotificationDeliveryFailure(
+                "blocked_destination",
+                "Webhook destination is blocked by policy",
+                retryable=False,
+            ) from error
         except httpx.ProxyError as error:
             raise NotificationDeliveryFailure(
                 "proxy_error", "Webhook proxy connection failed", retryable=True
@@ -128,7 +152,7 @@ async def deliver(
 
         if 200 <= status_code < 300:
             return NotificationDeliveryResult("success", status_code)
-        if status_code in {301, 302}:
+        if status_code in {301, 302, 303, 307, 308}:
             raise NotificationDeliveryFailure(
                 "redirect_rejected",
                 "Webhook redirect was rejected",

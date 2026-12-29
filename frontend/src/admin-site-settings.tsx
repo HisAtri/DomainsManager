@@ -1,6 +1,6 @@
 import * as Switch from "@radix-ui/react-switch";
 import { AlertTriangle, Code2, Copy, Cpu, Globe, KeyRound, LoaderCircle, Mail, PanelBottom, Plus, RefreshCw, Shield, Trash2, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "./api";
 import { assetSource } from "./site-config";
@@ -197,7 +197,6 @@ function AntiBotEscapeControl({ onMessage }: { onMessage: (message: string, tone
         <div className="picasso-setting-row">
           <div className="picasso-setting-copy">
             <b>指定管理员账号</b>
-            <small>当图形验证码或 Turnstile 密钥填写错误或服务不可用时，仅该管理员可通过逃生链接免除反机器人验证登录。</small>
           </div>
           <div className="picasso-setting-editor">
             <SelectMenu
@@ -210,8 +209,8 @@ function AntiBotEscapeControl({ onMessage }: { onMessage: (message: string, tone
         </div>
         <div className="picasso-setting-row">
           <div className="picasso-setting-copy">
-            <b>长期逃生入口链接</b>
-            <small>随机高熵子路径，可随时重新生成以作废旧链接；紧急情况下也可在服务端运行 <code>appctl escape-login</code> 生成 15 分钟一次性链接。</small>
+            <b>入口链接</b>
+            <small>因配置错误导致无法登录时，指定管理员可通过该链接免除反机器人验证登录。</small>
           </div>
           <div className="picasso-setting-editor stacked-editor">
             {fullLink ? (
@@ -340,10 +339,13 @@ export function AdminSettingsV2({ onMessage, onDirtyChange }: { onMessage: (mess
     draft.anti_bot_mode === "disabled" &&
     draft.pow_mode === "disabled" &&
     draft.anonymous_ip_rate_limit_enabled === false;
+  const showWebhookProxyWarning =
+    activeGroup?.id === "notifications" &&
+    Boolean(String(draft.webhook_proxy_url ?? "").trim());
   return <div className="settings-route-shell picasso-settings"><aside className="settings-index" aria-label="系统设置分类"><div className="settings-index-title"><b>系统设置</b></div><nav>{groups.map((group) => { const Icon = group.icon; return <button key={group.id} className={group.id === activeGroup?.id ? "active" : ""} onClick={() => setActiveId(group.id)}><Icon size={16} aria-hidden="true" /><span>{group.title}</span></button>; })}</nav></aside><div className="settings-route-main"><header className="picasso-settings-head"><div><h1>{activeGroup?.title || "系统设置"}</h1><p>{activeGroup?.description}</p></div><div className="admin-settings-actions">{dirty && <span className="unsaved-indicator"><i />有未保存的修改</span>}<button className="primary" onClick={save} disabled={saving || !dirty}>{saving && <LoaderCircle className="spin" size={16} />}保存设置</button></div></header><section className="picasso-settings-form">{showOpenRegistrationWarning && <div className="notification-warning" role="status"><AlertTriangle size={16} aria-hidden="true" /><span>当前已开放匿名注册，但未启用人机验证、算力验证（PoW）或匿名 IP 速率限制，建议至少开启其中一项以降低批量注册风险。</span></div>}{sections.map((section) => <section className="picasso-setting-section" key={section.title || "default"}>
     {section.title && <header className={section.enabledKey ? "oauth-provider-heading" : undefined}><h2>{section.title}</h2>{section.enabledKey && <Switch.Root className="switch" aria-label={`启用 ${section.title} 登录`} checked={Boolean(draft[section.enabledKey])} disabled={saving} onCheckedChange={(value) => change(section.enabledKey!, value)}><Switch.Thumb className="switch-thumb" /></Switch.Root>}</header>}
     {section.settings.some((setting) => RATE_LIMIT_KEYS.has(setting.key)) && <RateLimitSettings settings={section.settings} draft={draft} onChange={change} />}
-    {section.settings.some((setting) => !RATE_LIMIT_KEYS.has(setting.key)) && <div className="picasso-setting-list">{section.settings.filter((setting) => !RATE_LIMIT_KEYS.has(setting.key)).map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div>}
+    {section.settings.some((setting) => !RATE_LIMIT_KEYS.has(setting.key)) && <div className="picasso-setting-list">{section.settings.filter((setting) => !RATE_LIMIT_KEYS.has(setting.key)).map((setting) => <Fragment key={setting.key}><div className={`picasso-setting-row editor-${setting.editor}`}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>{showWebhookProxyWarning && setting.key === "webhook_proxy_url" && <div className="notification-warning" role="status"><AlertTriangle size={16} aria-hidden="true" /><span>启用代理设置后，Webhook 目标黑白名单不生效。为防止 SSRF，如无特殊需要，请在代理侧使用可信公共 DNS，并对内网网段配置 Reject 规则。</span></div>}</Fragment>)}</div>}
     {section.subsections.map((subsection) => <div className="picasso-setting-subsection" key={subsection.title}><h3>{subsection.title}</h3><div className="picasso-setting-list">{subsection.settings.map((setting) => <div className={`picasso-setting-row editor-${setting.editor}`} key={setting.key}><div className="picasso-setting-copy"><b>{setting.label}</b><small>{setting.description}</small></div><div className="picasso-setting-editor"><SettingEditor setting={setting} value={draft[setting.key]} onChange={(value) => change(setting.key, value)} /></div></div>)}</div></div>)}
     {activeGroup?.id === "security" && section.title === "人机验证" && <AntiBotEscapeControl onMessage={onMessage} />}
   </section>)}{activeGroup?.id === "notifications" && <TestEmailControl onMessage={onMessage} />}{!settings.length && (loadError ? <div className="empty"><p>设置加载失败，请重试。</p><button type="button" className="secondary" onClick={load}>重新加载</button></div> : loading ? <div className="empty">正在读取设置…</div> : <div className="empty">暂无可配置设置</div>)}</section></div></div>;

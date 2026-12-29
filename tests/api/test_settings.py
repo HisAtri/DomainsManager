@@ -80,8 +80,8 @@ def test_runtime_policies_defaults_and_validation() -> None:
             notification_retry_base_seconds=60,
             notification_retry_max_seconds=30,
         )
-    with pytest.raises(ValidationError, match="HTTP or SOCKS5"):
-        RuntimePolicies(webhook_proxy_url="https://proxy.example:443")
+    with pytest.raises(ValidationError, match="HTTP, HTTPS, or SOCKS5"):
+        RuntimePolicies(webhook_proxy_url="ftp://proxy.example:21")
 
     assert policies.dns_upstreams == ""
     valid_dns = RuntimePolicies(

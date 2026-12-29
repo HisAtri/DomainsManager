@@ -206,10 +206,17 @@ async def test_admin_webhook_proxy_is_plaintext_visible_and_validated(
         effective = await delivery_settings(resources.sessions)
         assert effective.webhook_proxy_url == proxy
 
-        invalid = client.put(
+        https_proxy = client.put(
             "/api/v1/admin/settings/webhook_proxy_url",
             json={"value": "https://proxy.example.test:443"},
             headers={**headers, "If-Match": "1"},
+        )
+        assert https_proxy.status_code == 200
+
+        invalid = client.put(
+            "/api/v1/admin/settings/webhook_proxy_url",
+            json={"value": "ftp://proxy.example.test:21"},
+            headers={**headers, "If-Match": "2"},
         )
         assert invalid.status_code == 422
 

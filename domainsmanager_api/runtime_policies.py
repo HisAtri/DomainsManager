@@ -11,6 +11,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from domainsmanager_api.webhook_egress import (
+    DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT,
+    parse_webhook_cidrs,
+)
 from domainsmanager_lookup import parse_dns_upstreams
 
 
@@ -52,6 +56,8 @@ class RuntimePolicies(BaseModel):
     notification_retry_base_seconds: int = Field(default=60, ge=0)
     notification_retry_max_seconds: int = Field(default=3600, ge=0)
     webhook_proxy_url: str | None = None
+    webhook_blocked_cidrs: str = DEFAULT_WEBHOOK_BLOCKED_CIDRS_TEXT
+    webhook_allowed_cidrs: str = ""
     smtp_enabled: bool = True
     smtp_host: str | None = None
     smtp_port: int = Field(default=587, ge=1, le=65535)
@@ -79,9 +85,20 @@ class RuntimePolicies(BaseModel):
             )
         if self.webhook_proxy_url:
             proxy = urlsplit(self.webhook_proxy_url)
-            if proxy.scheme not in {"http", "socks5"} or not proxy.hostname:
-                raise ValueError("webhook_proxy_url must be an HTTP or SOCKS5 URL")
+            if (
+                proxy.scheme not in {"http", "https", "socks5", "socks5h"}
+                or not proxy.hostname
+            ):
+                raise ValueError(
+                    "webhook_proxy_url must be an HTTP, HTTPS, or SOCKS5 URL"
+                )
             if proxy.fragment:
                 raise ValueError("webhook_proxy_url must not contain a fragment")
+        parse_webhook_cidrs(
+            self.webhook_blocked_cidrs, field_name="webhook_blocked_cidrs"
+        )
+        parse_webhook_cidrs(
+            self.webhook_allowed_cidrs, field_name="webhook_allowed_cidrs"
+        )
         parse_dns_upstreams(self.dns_upstreams)
         return self
