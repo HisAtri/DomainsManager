@@ -11,17 +11,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_application.tasks import (
     CheckPage,
+    DomainCheckRawResponseRecord,
     DomainCheckRecord,
     IdempotencyConflictError,
     RefreshTaskRecord,
     TaskPage,
 )
+from domainsmanager_lookup.store import decode_stored_raw_response
 from domainsmanager_persistence.models import (
     AppUser,
     DomainCheck,
     DomainRefreshTask,
     GlobalSetting,
     IdempotencyRecord,
+    LookupRecord,
     ManagedDomain,
     NotificationOutbox,
     NotificationRule,
@@ -440,6 +443,7 @@ class SqlAlchemyTaskRepository:
         snapshot: dict,
         *,
         next_check_at: datetime,
+        lookup_record_id: UUID | None = None,
     ) -> DomainCheckRecord | None:
         task = await self._locked_task(task_id, lease_token)
         if task is None:
@@ -451,6 +455,7 @@ class SqlAlchemyTaskRepository:
         check = DomainCheck(
             id=uuid4(),
             managed_domain_id=task.managed_domain_id,
+            lookup_record_id=lookup_record_id,
             checked_at=at,
             duration_ms=duration_ms,
             outcome="success",
@@ -1105,6 +1110,35 @@ class SqlAlchemyTaskRepository:
         row = result.scalar_one_or_none()
         return self._check_record(row) if row is not None else None
 
+    async def get_check_raw_response(
+        self, domain_id: UUID, check_id: UUID
+    ) -> DomainCheckRawResponseRecord | None:
+        result = await self._session.execute(
+            select(LookupRecord)
+            .join(DomainCheck, DomainCheck.lookup_record_id == LookupRecord.id)
+            .where(
+                DomainCheck.id == check_id,
+                DomainCheck.managed_domain_id == domain_id,
+            )
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            return None
+        try:
+            decoded = decode_stored_raw_response(
+                row.payload, row.payload_codec, row.schema_version
+            )
+        except Exception:  # noqa: BLE001 - 损坏或过时的归档报文按不可用处理，避免抛出 500
+            return None
+        return DomainCheckRawResponseRecord(
+            protocol=decoded.protocol,
+            endpoint=decoded.endpoint,
+            fetched_at=decoded.fetched_at,
+            status_code=decoded.status_code,
+            content_type=decoded.content_type,
+            body=decoded.body,
+        )
+
     async def _locked_task(
         self, task_id: UUID, lease_token: UUID | None
     ) -> DomainRefreshTask | None:
@@ -1223,4 +1257,5 @@ class SqlAlchemyTaskRepository:
             changed_fields=list(check.changed_fields),
             is_stale=check.is_stale,
             created_at=as_utc(check.created_at),
+            has_raw_response=check.lookup_record_id is not None,
         )

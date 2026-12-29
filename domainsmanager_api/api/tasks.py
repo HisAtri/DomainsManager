@@ -24,6 +24,7 @@ from domainsmanager_api.dependencies import (
 )
 from domainsmanager_api.schemas.tasks import (
     DomainCheckPageResponse,
+    DomainCheckRawResponse,
     DomainCheckResponse,
     RefreshDomainRequest,
     RefreshTaskPageResponse,
@@ -35,6 +36,7 @@ from domainsmanager_application.domains import DomainError
 from domainsmanager_application.tasks import (
     DomainCheckRecord,
     IdempotencyConflictError,
+    RawResponseUnavailableError,
     RefreshTaskRecord,
     TaskError,
     TaskNotFoundError,
@@ -88,12 +90,15 @@ def check_response(check: DomainCheckRecord) -> DomainCheckResponse:
         snapshot=check.snapshot,
         changed_fields=check.changed_fields,
         is_stale=check.is_stale,
+        has_raw_response=check.has_raw_response,
         created_at=check.created_at,
     )
 
 
 def raise_task_error(error: DomainError | TaskError) -> None:
-    if isinstance(error, (TaskNotFoundError, DomainError)):
+    if isinstance(error, (TaskNotFoundError, RawResponseUnavailableError)):
+        status_code = 404
+    elif isinstance(error, DomainError):
         status_code = 404 if error.code == "not_found" else 422
     elif isinstance(error, IdempotencyConflictError):
         status_code = 409
@@ -269,3 +274,32 @@ async def get_domain_check(
     except (DomainError, TaskError) as error:
         raise_task_error(error)
     return check_response(check)
+
+
+@router.get(
+    "/domains/{domain_id}/checks/{check_id}/raw-response",
+    response_model=DomainCheckRawResponse,
+    operation_id="getDomainCheckRawResponse",
+)
+async def get_domain_check_raw_response(
+    domain_id: UUID,
+    check_id: UUID,
+    response: Response,
+    current: CurrentUserDependency,
+    tasks: TaskServiceDependency,
+) -> DomainCheckRawResponse:
+    try:
+        raw = await tasks.get_check_raw_response(current.user.id, domain_id, check_id)
+    except (DomainError, TaskError) as error:
+        raise_task_error(error)
+    # 单条检查记录关联的注册局原始报文不可变，允许浏览器私有缓存以减少重复解压与传输。
+    response.headers["Cache-Control"] = "private, max-age=300"
+    protocol = "rdap" if raw.protocol == "rdap" else "whois"
+    return DomainCheckRawResponse(
+        protocol=protocol,
+        endpoint=raw.endpoint,
+        fetched_at=raw.fetched_at,
+        status_code=raw.status_code,
+        content_type=raw.content_type,
+        body=raw.body,
+    )

@@ -46,7 +46,7 @@ class SqlAlchemyLookupStore(LookupStore):
             row = result.scalar_one_or_none()
             return self._to_record(row) if row is not None else None
 
-    async def publish(self, record: StoredLookupRecord) -> None:
+    async def publish(self, record: StoredLookupRecord) -> UUID:
         now = datetime.now(UTC)
         async with self._sessions() as session, session.begin():
             await session.execute(self._record_insert(session, record, now))
@@ -59,6 +59,7 @@ class SqlAlchemyLookupStore(LookupStore):
                     now,
                 )
             )
+            return effective_id
 
     async def mark_unusable(self, record_id: UUID, reason: str) -> None:
         async with self._sessions() as session, session.begin():

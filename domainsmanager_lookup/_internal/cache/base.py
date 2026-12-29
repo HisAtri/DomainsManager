@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
+from uuid import UUID
 
 from domainsmanager_lookup._internal.models.registry import RegistryEndpoint
 from domainsmanager_lookup._internal.models.response import (
@@ -23,7 +24,7 @@ class DomainResponseCache(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def save(self, response: RawLookupResponse) -> None:
+    async def save(self, response: RawLookupResponse) -> UUID | None:
         raise NotImplementedError
 
 

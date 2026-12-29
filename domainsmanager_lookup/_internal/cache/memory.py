@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+from uuid import UUID
 
 from domainsmanager_lookup._internal.cache.base import (
     DomainResponseCache,
@@ -31,11 +32,12 @@ class MemoryDomainResponseCache(DomainResponseCache):
             item = self._items.get((domain, protocol, rdap_role))
             return item if item is not None and item.is_fresh(now) else None
 
-    async def save(self, response: RawLookupResponse) -> None:
+    async def save(self, response: RawLookupResponse) -> UUID | None:
         async with self._lock:
             self._items[(response.domain, response.protocol, response.rdap_role)] = (
                 response
             )
+            return response.record_id
 
 
 class MemoryRegistryEndpointCache(RegistryEndpointCache):

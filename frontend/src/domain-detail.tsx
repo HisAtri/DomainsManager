@@ -1,6 +1,7 @@
+import * as Dialog from "@radix-ui/react-dialog";
 import * as Switch from "@radix-ui/react-switch";
-import { ClipboardCheck, LoaderCircle, RefreshCw, Trash2, X, Zap } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Check as CheckIcon, ClipboardCheck, Copy, ExternalLink, FileCode2, LoaderCircle, RefreshCw, Trash2, X, Zap } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { date, calendarDate, daysUntil, expiryClass, expirationLabel, changedFieldText, checkFailureText, lifecycleDate, errorText } from "./app-format";
 import { Notify, useEscapeClose, Status, ConfirmActionButton, EmptyState } from "./app-ui";
@@ -8,10 +9,161 @@ import { solvePow } from "./pow-challenge";
 import { SelectMenu } from "./select-menu";
 import { useSiteConfig } from "./site-config";
 import { TurnstileChallenge } from "./turnstile";
-import type { Check, Domain, Task } from "./types";
+import type { Check, CheckRawResponse, Domain, Task } from "./types";
 
-// 注册局查询结果仅展示结构化、本地化格式化后的业务字段，不再向前端裸露后端原始 JSON 快照。
-function LookupResult({ check }: { check: Check | undefined }) {
+function formatRawBody(raw: CheckRawResponse): string {
+  if (raw.protocol !== "rdap") return raw.body;
+  try {
+    return JSON.stringify(JSON.parse(raw.body), null, 2);
+  } catch {
+    return raw.body;
+  }
+}
+
+function RawResponseDialog({
+  domainId,
+  domainName,
+  check,
+  onMessage,
+}: {
+  domainId: string;
+  domainName: string;
+  check: Check;
+  onMessage: Notify;
+}) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [raw, setRaw] = useState<CheckRawResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // 检查记录变更（例如重新刷新后产生新检查）时重置缓存，确保始终展示最新一次注册局原始报文。
+  useEffect(() => {
+    setRaw(null);
+    setError(null);
+    setCopied(false);
+  }, [check.id]);
+
+  const loadRaw = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setRaw(await api.checkRawResponse(domainId, check.id));
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setLoading(false);
+    }
+  }, [domainId, check.id]);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (nextOpen && !raw && !loading) {
+      void loadRaw();
+    }
+  };
+
+  const formattedBody = useMemo(() => (raw ? formatRawBody(raw) : ""), [raw]);
+  const isHttpEndpoint = Boolean(raw?.endpoint && /^https?:\/\//i.test(raw.endpoint));
+  const available = check.has_raw_response !== false;
+
+  async function copyBody() {
+    if (!formattedBody) return;
+    try {
+      await navigator.clipboard.writeText(formattedBody);
+      setCopied(true);
+      onMessage("原始报文已复制到剪贴板", "success");
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      onMessage("复制失败，请手动选择复制。", "error");
+    }
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
+      <Dialog.Trigger asChild>
+        <button
+          type="button"
+          className="raw-response-trigger"
+          disabled={!available}
+          title={available ? "查看最近一次注册局 RDAP / WHOIS 原始报文" : "该次检查未保存原始报文，请刷新域名后查看"}
+        >
+          <FileCode2 size={14} aria-hidden="true" />
+          原始报文
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="overlay" />
+        <Dialog.Content className="dialog raw-response-dialog">
+          <Dialog.Close className="dialog-close" aria-label="关闭">
+            <X size={18} />
+          </Dialog.Close>
+          <Dialog.Title>注册局原始报文</Dialog.Title>
+          <Dialog.Description>
+            {domainName} · 最近一次成功查询的上游 {check.protocol?.toUpperCase() || "RDAP / WHOIS"} 响应
+          </Dialog.Description>
+          {loading && (
+            <div className="raw-response-loading">
+              <LoaderCircle size={18} className="spin" />
+              <span>正在加载原始报文…</span>
+            </div>
+          )}
+          {!loading && error && (
+            <div className="dialog-error" role="alert">
+              {error}
+            </div>
+          )}
+          {!loading && raw && (
+            <>
+              <div className="raw-response-toolbar">
+                <div className="raw-response-meta">
+                  <span className="plain-badge">{raw.protocol.toUpperCase()}</span>
+                  <span className="muted">采集时间：{date(raw.fetched_at)}</span>
+                  {isHttpEndpoint ? (
+                    <a
+                      className="raw-response-endpoint"
+                      href={raw.endpoint}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={raw.endpoint}
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                      <span>{raw.endpoint}</span>
+                    </a>
+                  ) : (
+                    <span className="raw-response-endpoint muted" title={raw.endpoint}>
+                      {raw.endpoint}
+                    </span>
+                  )}
+                </div>
+                <button type="button" className="secondary raw-response-copy" onClick={copyBody}>
+                  {copied ? <CheckIcon size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  {copied ? "已复制" : "复制报文"}
+                </button>
+              </div>
+              <pre className="raw-response-code">
+                <code>{formattedBody}</code>
+              </pre>
+            </>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+// 注册局查询结果主视图仅展示结构化业务字段；上游权威原始报文通过右上角按需弹窗查看。
+function LookupResult({
+  domainId,
+  domainName,
+  check,
+  onMessage,
+}: {
+  domainId: string;
+  domainName: string;
+  check: Check | undefined;
+  onMessage: Notify;
+}) {
   if (!check?.snapshot) {
     return (
       <section className="lookup-result empty-result">
@@ -33,7 +185,6 @@ function LookupResult({ check }: { check: Check | undefined }) {
   const statuses = Array.isArray(snapshot.statuses)
     ? snapshot.statuses.filter((item): item is string => typeof item === "string")
     : [];
-  const sourceUrl = typeof snapshot.source_url === "string" ? snapshot.source_url : null;
   const dateField = (key: string, includeTime = false) => {
     const raw = typeof snapshot[key] === "string" ? String(snapshot[key]) : null;
     if (!raw) return "—";
@@ -56,14 +207,7 @@ function LookupResult({ check }: { check: Check | undefined }) {
             最近成功查询：{date(check.checked_at)} · {check.protocol?.toUpperCase() || "—"}
           </small>
         </div>
-        {sourceUrl &&
-          (/^https?:\/\//i.test(sourceUrl) ? (
-            <a href={sourceUrl} target="_blank" rel="noreferrer">
-              查询来源
-            </a>
-          ) : (
-            <span className="muted">{sourceUrl}</span>
-          ))}
+        <RawResponseDialog domainId={domainId} domainName={domainName} check={check} onMessage={onMessage} />
       </div>
       <dl className="lookup-grid">
         <div>
@@ -318,7 +462,12 @@ export function DomainDetail({
           </div>
         )}
 
-        <LookupResult check={checks.find((check) => check.outcome === "success" && check.snapshot !== null)} />
+        <LookupResult
+          domainId={domain.id}
+          domainName={domain.identity.unicode_name}
+          check={checks.find((check) => check.outcome === "success" && check.snapshot !== null)}
+          onMessage={onMessage}
+        />
 
         <section className="detail-grid">
           <label className="toggle-line">

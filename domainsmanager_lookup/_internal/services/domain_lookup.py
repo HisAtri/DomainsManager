@@ -223,8 +223,11 @@ class DomainLookupService:
                         self._endpoint_key(protocol, domain, endpoint),
                         query_and_parse,
                     )
+                record_id = None
                 with suppress(Exception):
-                    await self._responses.save(response)
+                    record_id = await self._responses.save(response)
+                if record_id is not None:
+                    response = response.model_copy(update={"record_id": record_id})
                 info, registrar_response = await self._finalize_lookup(
                     protocol, domain, info, force_refresh=force_refresh
                 )

@@ -61,7 +61,17 @@ class DomainCheckResponse(StrictModel):
     snapshot: dict | None
     changed_fields: list[str]
     is_stale: bool
+    has_raw_response: bool = False
     created_at: datetime
+
+
+class DomainCheckRawResponse(StrictModel):
+    protocol: Literal["rdap", "whois"]
+    endpoint: str
+    fetched_at: datetime
+    status_code: int | None
+    content_type: str | None
+    body: str
 
 
 class DomainCheckPageResponse(StrictModel):

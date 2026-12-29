@@ -357,3 +357,176 @@ async def test_domain_checks_accept_mixed_naive_and_aware_range_params(
             headers=headers,
         )
         assert inverted.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_domain_check_raw_response_persists_and_enforces_owner_scope(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from uuid import UUID
+
+    from sqlalchemy import update
+
+    from domainsmanager_lookup._internal.models.registry import RegistryEndpoint
+    from domainsmanager_lookup._internal.models.response import RawLookupResponse
+    from domainsmanager_persistence.models import DomainCheck
+
+    rdap_body = (
+        '{"objectClassName":"domain","ldhName":"raw-rdap.org",'
+        '"status":["client transfer prohibited"],'
+        '"events":[{"eventAction":"registration","eventDate":"2023-10-26T00:00:00Z"},'
+        '{"eventAction":"expiration","eventDate":"2027-10-26T00:00:00Z"}],'
+        '"nameservers":[{"ldhName":"ns1.example.org"}]}'
+    )
+    whois_body = (
+        "Domain Name: raw-whois.cn\n"
+        "Sponsoring Registrar: Example Registrar, Inc.\n"
+        "Registration Time: 2023-01-01 00:00:00\n"
+        "Expiration Time: 2028-01-01 00:00:00\n"
+        "Name Server: ns1.example.cn\n"
+    )
+
+    class StubEndpointProvider:
+        async def discover(self, domain) -> RegistryEndpoint:
+            now = datetime.now(UTC)
+            if domain.tld == "org":
+                return RegistryEndpoint(
+                    key=domain.public_suffix,
+                    tld=domain.tld,
+                    rdap_urls=["https://rdap.example.test/rdap/"],
+                    whois_server=None,
+                    fetched_at=now,
+                    expires_at=now + timedelta(hours=6),
+                )
+            return RegistryEndpoint(
+                key=domain.public_suffix,
+                tld=domain.tld,
+                rdap_urls=[],
+                whois_server="whois.example.test",
+                fetched_at=now,
+                expires_at=now + timedelta(hours=6),
+            )
+
+    class StubRdapClient:
+        async def query(self, domain, endpoint) -> RawLookupResponse:
+            now = datetime.now(UTC)
+            return RawLookupResponse(
+                domain=domain.registrable_domain,
+                protocol="rdap",
+                endpoint=f"{endpoint.rdap_urls[0].rstrip('/')}/domain/{domain.registrable_domain}",
+                body=rdap_body,
+                status_code=200,
+                content_type="application/rdap+json",
+                fetched_at=now,
+                expires_at=now + timedelta(hours=6),
+                rdap_role="registry",
+            )
+
+    class StubWhoisClient:
+        async def query(self, domain, endpoint) -> RawLookupResponse:
+            now = datetime.now(UTC)
+            return RawLookupResponse(
+                domain=domain.registrable_domain,
+                protocol="whois",
+                endpoint=endpoint.whois_server or "whois.example.test",
+                body=whois_body,
+                content_type="text/plain",
+                fetched_at=now,
+                expires_at=now + timedelta(hours=6),
+            )
+
+    client = await make_client(tmp_path)
+    with client:
+        resources = client.app.state.resources
+        lookup_service = resources.lookup._service
+        lookup_service._endpoint_provider = StubEndpointProvider()
+        lookup_service._clients = {
+            "rdap": StubRdapClient(),
+            "whois": StubWhoisClient(),
+        }
+        lookup_service._dns_client = None
+
+        owner = user_headers(client, "raw-owner")
+        other = user_headers(client, "raw-other")
+
+        rdap_domain = client.post(
+            "/api/v1/domains",
+            json={"name": "raw-rdap.org", "monitor_enabled": True},
+            headers=owner,
+        ).json()["domain"]
+        whois_domain = client.post(
+            "/api/v1/domains",
+            json={"name": "raw-whois.cn", "monitor_enabled": True},
+            headers=owner,
+        ).json()["domain"]
+
+        assert await resources.tasks.run_once("worker-1") is True
+        assert await resources.tasks.run_once("worker-1") is True
+
+        rdap_checks = client.get(
+            f"/api/v1/domains/{rdap_domain['id']}/checks", headers=owner
+        ).json()["items"]
+        assert len(rdap_checks) == 1
+        rdap_check = rdap_checks[0]
+        assert rdap_check["has_raw_response"] is True
+        assert "body" not in rdap_check
+
+        rdap_raw = client.get(
+            f"/api/v1/domains/{rdap_domain['id']}/checks/{rdap_check['id']}/raw-response",
+            headers=owner,
+        )
+        assert rdap_raw.status_code == 200
+        assert rdap_raw.headers["Cache-Control"] == "private, max-age=300"
+        assert rdap_raw.json()["protocol"] == "rdap"
+        assert (
+            rdap_raw.json()["endpoint"]
+            == "https://rdap.example.test/rdap/domain/raw-rdap.org"
+        )
+        assert rdap_raw.json()["status_code"] == 200
+        assert rdap_raw.json()["content_type"] == "application/rdap+json"
+        assert rdap_raw.json()["body"] == rdap_body
+
+        # 跨用户访问必须隔离为 404。
+        forbidden = client.get(
+            f"/api/v1/domains/{rdap_domain['id']}/checks/{rdap_check['id']}/raw-response",
+            headers=other,
+        )
+        assert forbidden.status_code == 404
+
+        whois_checks = client.get(
+            f"/api/v1/domains/{whois_domain['id']}/checks", headers=owner
+        ).json()["items"]
+        assert len(whois_checks) == 1
+        whois_check = whois_checks[0]
+        assert whois_check["outcome"] == "success"
+        assert whois_check["has_raw_response"] is True
+
+        whois_raw = client.get(
+            f"/api/v1/domains/{whois_domain['id']}/checks/{whois_check['id']}/raw-response",
+            headers=owner,
+        )
+        assert whois_raw.status_code == 200
+        assert whois_raw.json()["protocol"] == "whois"
+        assert whois_raw.json()["endpoint"] == "whois.example.test"
+        assert whois_raw.json()["body"] == whois_body
+
+        # 模拟历史存量检查记录（未关联 lookup_record_id），应返回明确的业务错误码。
+        async with resources.sessions() as session, session.begin():
+            await session.execute(
+                update(DomainCheck)
+                .where(DomainCheck.id == UUID(whois_check["id"]))
+                .values(lookup_record_id=None)
+            )
+        legacy_check = client.get(
+            f"/api/v1/domains/{whois_domain['id']}/checks/{whois_check['id']}",
+            headers=owner,
+        ).json()
+        assert legacy_check["has_raw_response"] is False
+        unavailable = client.get(
+            f"/api/v1/domains/{whois_domain['id']}/checks/{whois_check['id']}/raw-response",
+            headers=owner,
+        )
+        assert unavailable.status_code == 404
+        assert unavailable.json()["code"] == "raw_response_unavailable"

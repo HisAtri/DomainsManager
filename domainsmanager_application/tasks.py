@@ -24,6 +24,10 @@ class TaskNotFoundError(TaskError):
     code = "not_found"
 
 
+class RawResponseUnavailableError(TaskError):
+    code = "raw_response_unavailable"
+
+
 class IdempotencyConflictError(TaskError):
     code = "idempotency_conflict"
 
@@ -93,6 +97,17 @@ class DomainCheckRecord:
     changed_fields: list[str]
     is_stale: bool
     created_at: datetime
+    has_raw_response: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DomainCheckRawResponseRecord:
+    protocol: str
+    endpoint: str
+    fetched_at: datetime
+    status_code: int | None
+    content_type: str | None
+    body: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +299,22 @@ class RefreshTaskService:
             raise TaskNotFoundError("check was not found")
         return check
 
+    async def get_check_raw_response(
+        self, user_id: UUID, domain_id: UUID, check_id: UUID
+    ) -> DomainCheckRawResponseRecord:
+        async with self._unit_of_work() as uow:
+            if await uow.domains.get(user_id, domain_id) is None:
+                raise DomainNotFoundError("domain was not found")
+            check = await uow.tasks.get_check(domain_id, check_id)
+            if check is None:
+                raise TaskNotFoundError("check was not found")
+            raw_response = await uow.tasks.get_check_raw_response(domain_id, check_id)
+        if raw_response is None:
+            raise RawResponseUnavailableError(
+                "raw response is not available for this check"
+            )
+        return raw_response
+
     async def run_once(self, worker_id: str) -> bool:
         now = self._clock()
         async with self._unit_of_work() as uow:
@@ -383,6 +414,7 @@ class RefreshTaskService:
                     duration_ms,
                     snapshot,
                     next_check_at=completed + self._policy.successful_check_interval,
+                    lookup_record_id=result.lookup_record_id,
                 )
             else:
                 if (

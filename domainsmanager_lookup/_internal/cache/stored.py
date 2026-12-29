@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from domainsmanager_lookup._internal.cache.base import (
     DomainResponseCache,
@@ -46,7 +46,7 @@ class StoredDomainResponseCache(DomainResponseCache):
         except Exception:  # noqa: BLE001 - 缓存解码或存储异常按未命中降级，交由上游实时查询
             return None
 
-    async def save(self, response: RawLookupResponse) -> None:
+    async def save(self, response: RawLookupResponse) -> UUID:
         payload, content_hash = encode_payload(
             {
                 "domain": response.domain,
@@ -74,7 +74,7 @@ class StoredDomainResponseCache(DomainResponseCache):
             endpoint=response.endpoint,
             status_code=response.status_code,
         )
-        await self._store.publish(record)
+        return await self._store.publish(record)
 
     async def mark_unusable(self, response: RawLookupResponse, reason: str) -> None:
         record = await self._store.get_current(
@@ -107,6 +107,7 @@ class StoredDomainResponseCache(DomainResponseCache):
             status_code=data.get("status_code"),
             content_type=data.get("content_type"),
             rdap_role=data.get("rdap_role"),
+            record_id=record.record_id,
         )
 
     @staticmethod

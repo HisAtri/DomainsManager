@@ -77,6 +77,7 @@ class DomainLookup:
                     input_name=name,
                     identity=self._identity(result.domain),
                     snapshot=self._snapshot(result.info),
+                    lookup_record_id=result.response.record_id,
                 )
             except DomainNormalizationError as exc:
                 return LookupOutcome(

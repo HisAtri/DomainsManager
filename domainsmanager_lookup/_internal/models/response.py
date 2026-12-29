@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -21,6 +22,8 @@ class RawLookupResponse(BaseModel):
     status_code: int | None = None
     content_type: str | None = None
     rdap_role: RdapResponseRole | None = None
+    # 指向持久化层 lookup_record.id，仅用于关联检查记录，不参与响应正文序列化与内容哈希。
+    record_id: UUID | None = None
 
     def is_fresh(self, now: datetime) -> bool:
         return self.expires_at > now

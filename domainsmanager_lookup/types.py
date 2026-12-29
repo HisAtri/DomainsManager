@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -62,6 +63,8 @@ class LookupOutcome(BaseModel):
     input_name: str
     identity: DomainIdentity | None = None
     snapshot: DomainSnapshot | None = None
+    # 指向注册局主响应在 lookup_record 中的记录 ID，供 DomainCheck 持久化关联原始报文。
+    lookup_record_id: UUID | None = None
     error_code: LookupErrorCode | None = None
     error_message: str | None = None
     retry_after: datetime | None = None

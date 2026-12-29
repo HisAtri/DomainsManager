@@ -1,4 +1,4 @@
-import type { AdminCheckPage, AdminDomain, AdminDomainPage, AdminSession, AdminUser, AdminUserPage, AntiBotEscapeConfig, AuthResult, Check, Domain, DomainStats, GlobalSetting, NotificationDelivery, NotificationRule, NotificationRuleInput, NotificationRuleUpdate, OperationalMetrics, Page, PublicSiteConfig, SecurityAuditEvent, Settings, Task, Tokens, User } from "./types";
+import type { AdminCheckPage, AdminDomain, AdminDomainPage, AdminSession, AdminUser, AdminUserPage, AntiBotEscapeConfig, AuthResult, Check, CheckRawResponse, Domain, DomainStats, GlobalSetting, NotificationDelivery, NotificationRule, NotificationRuleInput, NotificationRuleUpdate, OperationalMetrics, Page, PublicSiteConfig, SecurityAuditEvent, Settings, Task, Tokens, User } from "./types";
 
 import type { OAuthAccounts, OAuthAvailability, OAuthProvider } from "./types";
 
@@ -47,6 +47,7 @@ const errorMessages: Record<string, string> = {
   password_reused: "新密码不能与当前密码相同。",
   precondition_required: "记录已更新，请刷新后重试。",
   rate_limited: "请求过于频繁，请稍后再试。",
+  raw_response_unavailable: "该次检查未保存注册局原始报文，请刷新域名后再试。",
   refresh_token_replayed: "登录已失效，请重新登录。",
   registration_disabled: "当前不允许注册新账号。",
   subdomain_not_supported: "仅支持可注册域名，不支持子域名。",
@@ -169,6 +170,7 @@ class ApiClient {
   deleteDomain(id: string) { return this.request<void>(`/domains/${id}`, { method: "DELETE" }); }
   refreshDomain(id: string, force_refresh = false, pow_payload?: string, turnstile_token?: string) { return this.request<Task>(`/domains/${id}/refresh`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID(), ...(pow_payload ? { "X-PoW-Payload": pow_payload } : {}) }, body: JSON.stringify({ force_refresh, ...(turnstile_token ? { turnstile_token } : {}) }) }).then((r) => r.data); }
   checks(id: string, params: Record<string, string | number | undefined> = {}) { return this.request<Page<Check>>(`/domains/${id}/checks?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }
+  checkRawResponse(domainId: string, checkId: string) { return this.request<CheckRawResponse>(`/domains/${domainId}/checks/${checkId}/raw-response`).then((r) => r.data); }
   tasks(params: Record<string, string | number | undefined> = {}) { return this.request<Page<Task>>(`/tasks?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }
   task(id: string) { return this.request<Task>(`/tasks/${id}`).then((r) => r.data); }
   notificationRules() { return this.request<NotificationRule[]>("/notification-rules").then((r) => r.data); }

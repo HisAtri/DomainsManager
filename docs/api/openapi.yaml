@@ -853,7 +853,7 @@ paths:
       tags: [Domains]
       operationId: getDomainCheck
       summary: 查看单次域名检查
-      description: 不暴露原始 WHOIS/RDAP 报文。
+      description: 返回单次域名检查的结构化摘要；原始注册局报文需通过 `/raw-response` 按需获取。
       parameters:
         - $ref: '#/components/parameters/DomainId'
         - $ref: '#/components/parameters/CheckId'
@@ -863,6 +863,23 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DomainCheck' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /domains/{domain_id}/checks/{check_id}/raw-response:
+    get:
+      tags: [Domains]
+      operationId: getDomainCheckRawResponse
+      summary: 查看单次检查对应的注册局原始报文
+      description: 按需返回该次检查所关联的注册局 RDAP 或 WHOIS 原始报文。
+      parameters:
+        - $ref: '#/components/parameters/DomainId'
+        - $ref: '#/components/parameters/CheckId'
+      responses:
+        '200':
+          description: 注册局原始报文
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DomainCheckRawResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
   /tasks:
@@ -1974,7 +1991,19 @@ components:
         snapshot: { anyOf: [{ $ref: '#/components/schemas/DomainSnapshot' }, { type: 'null' }] }
         changed_fields: { type: array, items: { type: string } }
         is_stale: { type: boolean }
+        has_raw_response: { type: boolean, default: false }
         created_at: { type: string, format: date-time }
+    DomainCheckRawResponse:
+      type: object
+      additionalProperties: false
+      required: [protocol, endpoint, fetched_at, status_code, content_type, body]
+      properties:
+        protocol: { type: string, enum: [rdap, whois] }
+        endpoint: { type: string }
+        fetched_at: { type: string, format: date-time }
+        status_code: { type: [integer, 'null'] }
+        content_type: { type: [string, 'null'] }
+        body: { type: string }
     DomainCheckPage:
       type: object
       additionalProperties: false

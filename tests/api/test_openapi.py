@@ -117,6 +117,11 @@ def test_implemented_domain_operations_match_contract() -> None:
         ("/api/v1/domains/{domain_id}/refresh", "post", "refreshDomain"),
         ("/api/v1/domains/{domain_id}/checks", "get", "listDomainChecks"),
         ("/api/v1/domains/{domain_id}/checks/{check_id}", "get", "getDomainCheck"),
+        (
+            "/api/v1/domains/{domain_id}/checks/{check_id}/raw-response",
+            "get",
+            "getDomainCheckRawResponse",
+        ),
         ("/api/v1/tasks", "get", "listTasks"),
         ("/api/v1/tasks/{task_id}", "get", "getTask"),
     }

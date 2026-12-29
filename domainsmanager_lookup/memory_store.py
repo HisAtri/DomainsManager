@@ -36,7 +36,7 @@ class MemoryLookupStore(LookupStore):
                 return None
             return self._records.get(record_id)
 
-    async def publish(self, record: StoredLookupRecord) -> None:
+    async def publish(self, record: StoredLookupRecord) -> UUID:
         key = (record.namespace, record.cache_key)
         async with self._lock:
             self._records.setdefault(record.record_id, record)
@@ -44,6 +44,7 @@ class MemoryLookupStore(LookupStore):
             current = self._records.get(current_id) if current_id else None
             if current is None or self._is_newer(record, current):
                 self._heads[key] = record.record_id
+            return record.record_id
 
     async def mark_unusable(self, record_id: UUID, reason: str) -> None:
         async with self._lock:
