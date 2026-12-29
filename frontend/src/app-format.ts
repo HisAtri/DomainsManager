@@ -30,15 +30,24 @@ export const calendarDate = (value: string | null) =>
         ...(activeTimeZone ? { timeZone: activeTimeZone } : {}),
       }).format(new Date(value))
     : "—";
-export const daysUntil = (value: string | null) => {
+const calendarDayNumber = (value: Date, timeZone?: string) => {
+  // 使用目标时区的日历年月日换算为 UTC 整数日，避免浏览器本地时区偏差与夏令时 23/25 小时偏移。
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    ...(timeZone ? { timeZone } : {}),
+  }).formatToParts(value);
+  const year = Number(parts.find((part) => part.type === "year")?.value);
+  const month = Number(parts.find((part) => part.type === "month")?.value);
+  const day = Number(parts.find((part) => part.type === "day")?.value);
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+};
+export const daysUntil = (value: string | null, now = new Date()) => {
   if (!value) return null;
-  const today = new Date();
   const target = new Date(value);
-  return Math.ceil(
-    (Date.UTC(target.getFullYear(), target.getMonth(), target.getDate()) -
-      Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) /
-      86_400_000,
-  );
+  if (Number.isNaN(target.getTime())) return null;
+  return calendarDayNumber(target, activeTimeZone) - calendarDayNumber(now, activeTimeZone);
 };
 export const warningThreshold = (days: number[] | undefined) => (days && days.length ? Math.max(...days) : 30);
 export const expiryClass = (remaining: number | null, warning = 30) =>
