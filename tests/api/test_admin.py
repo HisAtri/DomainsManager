@@ -814,3 +814,54 @@ async def test_admin_domain_search_supports_idn_and_escapes_like_wildcards(
         )
         assert wildcard_users.status_code == 200
         assert wildcard_users.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_admin_refresh_policy_rejects_overflow_and_time_filters_normalize_utc(
+    tmp_path: Path,
+) -> None:
+    with await make_client(tmp_path) as client:
+        admin = login(client, "admin")
+
+        # 刷新策略上限必须与全局配置注册表一致，防止超大整数落库后破坏策略重载。
+        overflow = client.patch(
+            "/api/v1/admin/settings/refresh-policy",
+            headers=admin,
+            json={"successful_refresh_ttl_seconds": 10**15},
+        )
+        assert overflow.status_code == 422
+
+        valid = client.patch(
+            "/api/v1/admin/settings/refresh-policy",
+            headers=admin,
+            json={"successful_refresh_ttl_seconds": 2_592_000},
+        )
+        assert valid.status_code == 200
+        assert valid.json()["successful_refresh_ttl_seconds"] == 2_592_000
+
+        # 管理端三个时间范围列表接口均应兼容无时区 ISO 时间，并拒绝起止倒序。
+        for path, start_key, end_key in (
+            ("/api/v1/admin/security-audit-events", "occurred_from", "occurred_to"),
+            ("/api/v1/admin/domain-checks", "checked_from", "checked_to"),
+            ("/api/v1/admin/domains", "expires_from", "expires_to"),
+        ):
+            ok = client.get(
+                path,
+                params={
+                    start_key: "2026-01-01T00:00:00",
+                    end_key: "2026-12-31T23:59:59",
+                },
+                headers=admin,
+            )
+            assert ok.status_code == 200
+            inverted = client.get(
+                path,
+                params={
+                    start_key: "2026-12-31T23:59:59Z",
+                    end_key: "2026-01-01T00:00:00Z",
+                },
+                headers=admin,
+            )
+            assert inverted.status_code == 422
+            assert inverted.json()["code"] == "validation_error"

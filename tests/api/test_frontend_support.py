@@ -85,6 +85,19 @@ def test_oauth_empty_state_and_cors(tmp_path: Path) -> None:
             },
         )
         assert pow_preflight.status_code == 200
+        cors_get = client.get(
+            "/api/v1/auth/oauth2/availability",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        assert cors_get.status_code == 200
+        exposed = {
+            h.strip().lower()
+            for h in cors_get.headers.get("access-control-expose-headers", "").split(
+                ","
+            )
+            if h.strip()
+        }
+        assert {"etag", "x-captcha-required", "x-request-id"} <= exposed
 
 
 def test_frontend_routes_assets_and_reserved_paths(tmp_path: Path) -> None:

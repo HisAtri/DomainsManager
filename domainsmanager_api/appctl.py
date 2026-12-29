@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -268,6 +269,19 @@ async def _run_user_get(
     return await _with_ready_session(settings, err, handle)
 
 
+_EMAIL_ADAPTER = TypeAdapter(EmailStr)
+
+
+def _validate_cli_email(raw: str | None) -> str | None:
+    """使用与 API Schema 一致的 EmailStr 校验 CLI 传入邮箱，防止非法值落库导致接口序列化 500。"""
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    return str(_EMAIL_ADAPTER.validate_python(stripped))
+
+
 async def _run_user_create(
     settings: Settings,
     args: argparse.Namespace,
@@ -280,8 +294,12 @@ async def _run_user_create(
     try:
         display_username, normalized = normalize_username(args.username)
         validate_password(password)
+        validated_email = _validate_cli_email(args.email)
     except (InvalidUsernameError, InvalidPasswordError) as error:
         err(str(error))
+        return 2
+    except ValidationError:
+        err(f"Invalid email address: {args.email}")
         return 2
 
     async def handle(session: AsyncSession) -> int:
@@ -299,7 +317,7 @@ async def _run_user_create(
             username=display_username,
             username_normalized=normalized,
             password_hash=password_hash,
-            email=args.email.strip() if args.email else None,
+            email=validated_email,
             pending_email=None,
             email_verified_at=None,
             role=args.role,

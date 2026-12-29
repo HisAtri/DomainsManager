@@ -91,10 +91,16 @@ async def captcha(
     await enforce_anonymous_ip_rate_limit(request, "anti_bot:captcha:ip", "normal")
     # 复用 Resources 的节流指纹策略缓存，避免单次请求串行查库 6~11 次。
     policies = await request.app.state.resources.ensure_fresh_policies()
-    if policies.anti_bot_mode != "image_captcha" or operation not in {
-        "register",
-        "login",
-    }:
+    # 当管理员开启图形验证码，或处于“无匿名 IP 限流且关闭全局反机器人”的登录保护降级模式时，允许下发登录图形验证码。
+    login_fallback_allowed = (
+        operation == "login"
+        and policies.anti_bot_mode == "disabled"
+        and not policies.anonymous_ip_rate_limit_enabled
+    )
+    if not login_fallback_allowed and (
+        policies.anti_bot_mode != "image_captcha"
+        or operation not in {"register", "login"}
+    ):
         raise HTTPException(404)
     # 下发图形验证码属于较高 CPU 成本操作，先通过 PoW 算力速率限制门卫再渲染图片。
     await verify_pow(request, None, "captcha")
@@ -127,6 +133,38 @@ async def captcha(
     )
 
 
+async def verify_image_captcha(
+    request: Request,
+    operation: Operation,
+    *,
+    captcha_token: str | None = None,
+    captcha_answer: str | None = None,
+) -> None:
+    """校验并原子消费单次图形验证码，供全局图形验证码模式与登录连续失败自动防护复用。"""
+    rate_limiter = request.app.state.resources.rate_limiter
+    now_ts = int(datetime.now(UTC).timestamp())
+    try:
+        data = json.loads(
+            _fernet(request).decrypt((captcha_token or "").encode()).decode()
+        )
+        expires_at = int(data["e"])
+        if data["o"] != operation or expires_at < now_ts:
+            reject()
+    except (InvalidToken, ValueError, KeyError, TypeError):
+        reject()
+        return
+    # 校验答案前即原子消费单次验证码 jti，答错一次立即作废，防止同一令牌在 TTL 内被无限猜解或重放。
+    replay_key = str(
+        data.get("j")
+        or hashlib.sha256((captcha_token or "").encode("utf-8")).hexdigest()
+    )
+    ttl_seconds = max(1, expires_at - now_ts + 5)
+    if not await rate_limiter.consume_once("captcha", replay_key, ttl_seconds):
+        reject()
+    if not secrets.compare_digest(data["a"], (captcha_answer or "").upper()):
+        reject()
+
+
 async def verify(
     request: Request,
     session: AsyncSession | None,
@@ -142,30 +180,14 @@ async def verify(
         # PoW 属于独立速率限制层；即使关闭人机验证，开启 pow_mode 时仍须校验前置算力证明。
         await verify_pow(request, session, operation)
         return
-    rate_limiter = request.app.state.resources.rate_limiter
     if mode == "image_captcha":
         if operation in {"register", "login"}:
-            now_ts = int(datetime.now(UTC).timestamp())
-            try:
-                data = json.loads(
-                    _fernet(request).decrypt((captcha_token or "").encode()).decode()
-                )
-                expires_at = int(data["e"])
-                if data["o"] != operation or expires_at < now_ts:
-                    reject()
-            except (InvalidToken, ValueError, KeyError, TypeError):
-                reject()
-                return
-            # 校验答案前即原子消费单次验证码 jti，答错一次立即作废，防止同一令牌在 TTL 内被无限猜解或重放。
-            replay_key = str(
-                data.get("j")
-                or hashlib.sha256((captcha_token or "").encode("utf-8")).hexdigest()
+            await verify_image_captcha(
+                request,
+                operation,
+                captcha_token=captcha_token,
+                captcha_answer=captcha_answer,
             )
-            ttl_seconds = max(1, expires_at - now_ts + 5)
-            if not await rate_limiter.consume_once("captcha", replay_key, ttl_seconds):
-                reject()
-            if not secrets.compare_digest(data["a"], (captcha_answer or "").upper()):
-                reject()
         else:
             # 图形验证码模式下，新增与刷新域名继续使用 PoW 作为无感校验方案。
             await verify_pow(request, session, operation)

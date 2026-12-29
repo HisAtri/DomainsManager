@@ -37,6 +37,14 @@ class RateLimitStore(Protocol):
         self, namespace: str, token_key: str, ttl_seconds: int
     ) -> bool: ...
 
+    async def get_counter(self, namespace: str, key: str) -> int: ...
+
+    async def increment_counter(
+        self, namespace: str, key: str, ttl_seconds: int
+    ) -> int: ...
+
+    async def reset_counter(self, namespace: str, key: str) -> None: ...
+
     async def start(self) -> None: ...
 
     async def is_ready(self) -> bool: ...
@@ -109,6 +117,7 @@ class MemoryRateLimitStore:
         # 施加条目上限防止匿名接口被随机用户名/Cookie 洪泛导致 OOM。
         self._windows: dict[tuple[str, str, str], tuple[float, int, int]] = {}
         self._replay_buckets: dict[str, _DoubleWindowReplayBucket] = {}
+        self._counters: dict[tuple[str, str], tuple[float, int]] = {}
         self._max_entries = max(1, max_entries)
         self._last_cleanup = monotonic()
         self._lock = Lock()
@@ -124,6 +133,9 @@ class MemoryRateLimitStore:
             item_key: item
             for item_key, item in self._windows.items()
             if now - item[0] < item[2]
+        }
+        self._counters = {
+            item_key: item for item_key, item in self._counters.items() if item[0] > now
         }
         self._last_cleanup = now
 
@@ -166,6 +178,45 @@ class MemoryRateLimitStore:
                 self._replay_buckets[namespace] = bucket
             return bucket.consume(token_key, ttl, now)
 
+    async def get_counter(self, namespace: str, key: str) -> int:
+        now = monotonic()
+        full_key = (namespace, key)
+        with self._lock:
+            entry = self._counters.get(full_key)
+            if entry is None:
+                return 0
+            expires_at, count = entry
+            if expires_at <= now:
+                self._counters.pop(full_key, None)
+                return 0
+            return count
+
+    async def increment_counter(
+        self, namespace: str, key: str, ttl_seconds: int
+    ) -> int:
+        now = monotonic()
+        ttl = max(1, ttl_seconds)
+        full_key = (namespace, key)
+        with self._lock:
+            if now - self._last_cleanup >= 60.0:
+                self._prune_expired(now)
+            entry = self._counters.get(full_key)
+            count = 0 if entry is None or entry[0] <= now else entry[1]
+            if (
+                full_key not in self._counters
+                and len(self._counters) >= self._max_entries
+            ):
+                self._prune_expired(now)
+                if len(self._counters) >= self._max_entries:
+                    del self._counters[next(iter(self._counters))]
+            new_count = count + 1
+            self._counters[full_key] = (now + ttl, new_count)
+            return new_count
+
+    async def reset_counter(self, namespace: str, key: str) -> None:
+        with self._lock:
+            self._counters.pop((namespace, key), None)
+
     async def is_ready(self) -> bool:
         return True
 
@@ -177,6 +228,11 @@ if count == 1 then
   redis.call('EXPIRE', KEYS[1], ARGV[1])
 end
 return {count, redis.call('TTL', KEYS[1])}
+"""
+    _INCREMENT_COUNTER = """
+local count = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+return count
 """
 
     def __init__(self, url: str, key_prefix: str) -> None:
@@ -235,6 +291,39 @@ return {count, redis.call('TTL', KEYS[1])}
             ) from error
         return bool(created)
 
+    async def get_counter(self, namespace: str, key: str) -> int:
+        redis_key = f"{self._key_prefix}:counter:{namespace}:{key}"
+        try:
+            raw = await self._client.get(redis_key)
+        except Exception as error:
+            raise RateLimitBackendUnavailableError(
+                "Redis rate limiter became unavailable"
+            ) from error
+        return int(raw) if raw is not None else 0
+
+    async def increment_counter(
+        self, namespace: str, key: str, ttl_seconds: int
+    ) -> int:
+        redis_key = f"{self._key_prefix}:counter:{namespace}:{key}"
+        try:
+            count = await self._client.eval(
+                self._INCREMENT_COUNTER, 1, redis_key, str(max(1, ttl_seconds))
+            )
+        except Exception as error:
+            raise RateLimitBackendUnavailableError(
+                "Redis rate limiter became unavailable"
+            ) from error
+        return int(count)
+
+    async def reset_counter(self, namespace: str, key: str) -> None:
+        redis_key = f"{self._key_prefix}:counter:{namespace}:{key}"
+        try:
+            await self._client.delete(redis_key)
+        except Exception as error:
+            raise RateLimitBackendUnavailableError(
+                "Redis rate limiter became unavailable"
+            ) from error
+
 
 class RateLimiter:
     def __init__(self, store: RateLimitStore, policies: RuntimePolicies) -> None:
@@ -283,6 +372,17 @@ class RateLimiter:
         self, namespace: str, token_key: str, ttl_seconds: int
     ) -> bool:
         return await self._store.consume_once(namespace, token_key, ttl_seconds)
+
+    async def get_counter(self, namespace: str, key: str) -> int:
+        return await self._store.get_counter(namespace, key)
+
+    async def increment_counter(
+        self, namespace: str, key: str, ttl_seconds: int
+    ) -> int:
+        return await self._store.increment_counter(namespace, key, ttl_seconds)
+
+    async def reset_counter(self, namespace: str, key: str) -> None:
+        await self._store.reset_counter(namespace, key)
 
 
 def extract_real_ip(request: Request) -> str | None:

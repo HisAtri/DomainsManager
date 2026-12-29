@@ -1426,6 +1426,39 @@ async def get_operational_metrics(
     )
 
 
+def _normalize_utc_datetime(value: datetime | None) -> datetime | None:
+    """将查询时间参数统一规范为 UTC aware datetime，避免 PostgreSQL TIMESTAMPTZ 比较 naive 时间抛 DataError。"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _normalize_utc_range(
+    start: datetime | None,
+    end: datetime | None,
+    *,
+    start_name: str,
+    end_name: str,
+) -> tuple[datetime | None, datetime | None]:
+    normalized_start = _normalize_utc_datetime(start)
+    normalized_end = _normalize_utc_datetime(end)
+    if (
+        normalized_start is not None
+        and normalized_end is not None
+        and normalized_start > normalized_end
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "validation_error",
+                "message": f"{start_name} must not be after {end_name}",
+            },
+        )
+    return normalized_start, normalized_end
+
+
 @router.get(
     "/security-audit-events",
     response_model=SecurityAuditEventPageResponse,
@@ -1457,6 +1490,12 @@ async def list_security_audit_events(
                 )
             )
         )
+    occurred_from, occurred_to = _normalize_utc_range(
+        occurred_from,
+        occurred_to,
+        start_name="occurred_from",
+        end_name="occurred_to",
+    )
     if occurred_from:
         filters.append(SecurityAuditEvent.occurred_at >= occurred_from)
     if occurred_to:
@@ -1602,6 +1641,12 @@ async def list_domain_checks_as_admin(
         filters.append(DomainCheck.outcome == outcome)
     if protocol is not None:
         filters.append(DomainCheck.protocol == protocol)
+    checked_from, checked_to = _normalize_utc_range(
+        checked_from,
+        checked_to,
+        start_name="checked_from",
+        end_name="checked_to",
+    )
     if checked_from is not None:
         filters.append(DomainCheck.checked_at >= checked_from)
     if checked_to is not None:
@@ -1700,6 +1745,12 @@ async def list_domains_as_admin(
         filters.append(ManagedDomain.public_suffix == public_suffix)
     if monitor_enabled is not None:
         filters.append(ManagedDomain.monitor_enabled.is_(monitor_enabled))
+    expires_from, expires_to = _normalize_utc_range(
+        expires_from,
+        expires_to,
+        start_name="expires_from",
+        end_name="expires_to",
+    )
     if expires_from is not None:
         filters.append(ManagedDomain.registrar_expires_at >= expires_from)
     if expires_to is not None:

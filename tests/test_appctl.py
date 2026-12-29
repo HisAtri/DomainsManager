@@ -257,6 +257,27 @@ async def test_appctl_user_command_tree_full_lifecycle(tmp_path: Path) -> None:
     finally:
         await engine.dispose()
 
+    # 非法邮箱格式应在落库前被拒绝，避免后续 API 响应序列化触发 HTTP 500。
+    out, err = capture()
+    assert (
+        await appctl_run(
+            [
+                "user",
+                "create",
+                "bad-email-user",
+                "--password",
+                "password123",
+                "--email",
+                "not-an-email",
+            ],
+            settings=settings,
+            output=out.append,
+            error_output=err.append,
+        )
+        == 2
+    )
+    assert any("Invalid email" in line for line in err)
+
     # 顶层 escape-login 保持向后兼容。
     out, err = capture()
     assert (

@@ -121,7 +121,12 @@ async def test_cleanup_protects_active_outbox_and_expiration_dedup_and_adds_new_
         uuid4(),
         uuid4(),
     )
-    active_check_id, free_check_id, task_id = uuid4(), uuid4(), uuid4()
+    active_check_id, free_check_id, latest_expired_check_id, task_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
     active_dedup_outbox_id, expired_outbox_id, pending_outbox_id = (
         uuid4(),
         uuid4(),
@@ -213,6 +218,16 @@ async def test_cleanup_protects_active_outbox_and_expiration_dedup_and_adds_new_
                         changed_fields=[],
                         is_stale=False,
                         created_at=old_ts,
+                    ),
+                    # 为未删除域名保留一条更新的成功检查，确保较早的历史成功检查可被正常回收，而最新快照仍受保护。
+                    DomainCheck(
+                        id=latest_expired_check_id,
+                        managed_domain_id=expired_domain_id,
+                        checked_at=old_ts + timedelta(hours=1),
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts + timedelta(hours=1),
                     ),
                 ]
             )
@@ -339,9 +354,127 @@ async def test_cleanup_protects_active_outbox_and_expiration_dedup_and_adds_new_
             assert await session.get(NotificationOutbox, pending_outbox_id) is not None
             assert await session.get(DomainCheck, active_check_id) is not None
             assert await session.get(AntiBotEscapeToken, active_escape_id) is not None
-            # 已过期项均已清除。
+            # 已过期项均已清除；未删除域名的最新成功检查快照仍保留。
             assert await session.get(NotificationOutbox, expired_outbox_id) is None
             assert await session.get(DomainCheck, free_check_id) is None
+            assert await session.get(DomainCheck, latest_expired_check_id) is not None
             assert await session.get(AntiBotEscapeToken, expired_escape_id) is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_cleanup_preserves_latest_success_check_for_active_domains(
+    tmp_path,
+) -> None:
+    from domainsmanager_persistence.models import DomainCheck, ManagedDomain
+
+    database = sqlite_database(tmp_path / "cleanup-latest-success.db")
+    await run_migrations(database)
+    engine = create_engine(database)
+    sessions = create_session_factory(engine)
+    now = datetime(2026, 12, 30, tzinfo=UTC)
+    before = now - timedelta(days=1)
+    old_ts = now - timedelta(days=30)
+    user_id = uuid4()
+    active_domain_id, deleted_domain_id = uuid4(), uuid4()
+    older_success_id, latest_success_id, deleted_success_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    try:
+        async with sessions.begin() as session:
+            session.add(
+                AppUser(
+                    id=user_id,
+                    username="latest-check-user",
+                    username_normalized="latest-check-user",
+                    password_hash="hash",
+                    password_changed_at=old_ts,
+                    created_at=old_ts,
+                    updated_at=old_ts,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    ManagedDomain(
+                        id=active_domain_id,
+                        user_id=user_id,
+                        name_ascii="active-keep.com",
+                        name_unicode="active-keep.com",
+                        registrable_domain="active-keep.com",
+                        public_suffix="com",
+                        tld="com",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=True,
+                        version=1,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                    ManagedDomain(
+                        id=deleted_domain_id,
+                        user_id=user_id,
+                        name_ascii="deleted-clean.com",
+                        name_unicode="deleted-clean.com",
+                        registrable_domain="deleted-clean.com",
+                        public_suffix="com",
+                        tld="com",
+                        statuses=[],
+                        nameservers=[],
+                        monitor_enabled=False,
+                        deleted_at=old_ts,
+                        version=1,
+                        created_at=old_ts,
+                        updated_at=old_ts,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    DomainCheck(
+                        id=older_success_id,
+                        managed_domain_id=active_domain_id,
+                        checked_at=old_ts,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts,
+                    ),
+                    DomainCheck(
+                        id=latest_success_id,
+                        managed_domain_id=active_domain_id,
+                        checked_at=old_ts + timedelta(days=2),
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts + timedelta(days=2),
+                    ),
+                    DomainCheck(
+                        id=deleted_success_id,
+                        managed_domain_id=deleted_domain_id,
+                        checked_at=old_ts,
+                        outcome="success",
+                        changed_fields=[],
+                        is_stale=False,
+                        created_at=old_ts,
+                    ),
+                ]
+            )
+
+        results = await run_cleanup(
+            sessions, before=before, targets=("checks",), apply=True, now=now
+        )
+        assert results[0].count == 2
+
+        async with sessions() as session:
+            # 活跃域名的最新成功快照必须保留，较早的历史快照与软删域名的快照正常清理。
+            assert await session.get(DomainCheck, latest_success_id) is not None
+            assert await session.get(DomainCheck, older_success_id) is None
+            assert await session.get(DomainCheck, deleted_success_id) is None
     finally:
         await engine.dispose()

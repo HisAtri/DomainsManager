@@ -1,6 +1,6 @@
 import { AlertCircle, LoaderCircle, Moon, Sun } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { errorText } from "./app-format";
 import { Brand, PasswordField } from "./app-ui";
 import { OAuthCallbackNotice, OAuthLoginButtons } from "./oauth-components";
@@ -208,10 +208,15 @@ export function AuthScreen({
   const [error, setError] = useState<string | null>(null);
   const [captcha, setCaptcha] = useState<{ token: string; answer: string } | null>(null);
   const [captchaGeneration, setCaptchaGeneration] = useState(0);
+  const [loginCaptchaRequired, setLoginCaptchaRequired] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileGeneration, setTurnstileGeneration] = useState(0);
   const canRegister = siteConfig.registration_enabled;
   const showRegister = register && canRegister;
+  // 关闭全局反机器人且无匿名 IP 限流时，后端在单用户连续登录失败超过 5 次后自动要求图形验证码。
+  const showLoginAutoCaptcha =
+    !showRegister && siteConfig.anti_bot_mode === "disabled" && loginCaptchaRequired;
+  const showImageCaptcha = siteConfig.anti_bot_mode === "image_captcha" || showLoginAutoCaptcha;
   // PoW 作为独立速率限制层：在关闭人机验证或使用 Turnstile 时直接保护登录/注册；
   // 图形验证码模式下取图接口已校验 captcha PoW，避免重复计算两次。
   const authPowEnabled = siteConfig.pow_mode !== "disabled" && siteConfig.anti_bot_mode !== "image_captcha";
@@ -221,7 +226,7 @@ export function AuthScreen({
     active: true,
   });
   const challengeReady =
-    (siteConfig.anti_bot_mode === "disabled" && pow.ready) ||
+    (siteConfig.anti_bot_mode === "disabled" && pow.ready && (!showLoginAutoCaptcha || Boolean(captcha))) ||
     (siteConfig.anti_bot_mode === "image_captcha" && Boolean(captcha)) ||
     (siteConfig.anti_bot_mode === "turnstile" && Boolean(turnstileToken) && pow.ready);
 
@@ -231,7 +236,7 @@ export function AuthScreen({
       setError(
         siteConfig.anti_bot_mode === "turnstile"
           ? "请完成人机校验"
-          : siteConfig.anti_bot_mode === "image_captcha"
+          : showImageCaptcha
             ? "请完成图形验证码"
             : "请等待安全校验完成",
       );
@@ -263,7 +268,15 @@ export function AuthScreen({
       );
     } catch (e) {
       setError(errorText(e));
-      if (siteConfig.anti_bot_mode === "image_captcha") {
+      const triggeredAutoCaptcha =
+        !showRegister &&
+        siteConfig.anti_bot_mode === "disabled" &&
+        e instanceof ApiError &&
+        (e.code === "captcha_required" || e.captchaRequired);
+      if (triggeredAutoCaptcha) {
+        setLoginCaptchaRequired(true);
+      }
+      if (showImageCaptcha || triggeredAutoCaptcha) {
         // 挑战令牌一次性失效，提交失败后主动换图并清空答案，避免用户重复提交旧验证码。
         setCaptcha(null);
         setCaptchaGeneration((value) => value + 1);
@@ -321,7 +334,7 @@ export function AuthScreen({
           {siteConfig.anti_bot_mode === "disabled" && authPowEnabled && pow.state !== "verified" && (
             <PowStatus state={pow.state} onRetry={pow.retry} />
           )}
-          {siteConfig.anti_bot_mode === "image_captcha" && (
+          {showImageCaptcha && (
             <ImageCaptcha
               operation={showRegister ? "register" : "login"}
               generation={captchaGeneration}
@@ -351,7 +364,9 @@ export function AuthScreen({
             className="auth-switch"
             onClick={() => {
               setCaptcha(null);
+              setLoginCaptchaRequired(false);
               setTurnstileToken(null);
+              setError(null);
               setRegister(!register);
             }}
           >

@@ -12,7 +12,12 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domainsmanager_api.anti_bot import verify as verify_anti_bot
+from domainsmanager_api.anti_bot import (
+    verify as verify_anti_bot,
+)
+from domainsmanager_api.anti_bot import (
+    verify_image_captcha,
+)
 from domainsmanager_api.dependencies import (
     AuthContextDependency,
     AuthServiceDependency,
@@ -24,16 +29,25 @@ from domainsmanager_api.dependencies import (
 from domainsmanager_api.email_verification import begin as begin_email_verification
 from domainsmanager_api.email_verification import confirm as confirm_email_verification
 from domainsmanager_api.email_verification import (
+    finalize_challenge as finalize_email_verification,
+)
+from domainsmanager_api.email_verification import (
     prepare as prepare_email_verification,
 )
 from domainsmanager_api.email_verification import (
     record_pending_email,
-    resend_available,
     setting_values,
     validate_allowlist,
     validate_site_url,
 )
+from domainsmanager_api.email_verification import (
+    release_challenge as release_email_verification,
+)
+from domainsmanager_api.email_verification import (
+    reserve_challenge as reserve_email_verification,
+)
 from domainsmanager_api.notifier import send_verification_email
+from domainsmanager_api.pow import verify_pow
 from domainsmanager_api.rate_limit import (
     enforce_anonymous_ip_rate_limit,
     enforce_subject_rate_limit,
@@ -71,6 +85,9 @@ from domainsmanager_persistence.models import AppUser, GlobalSetting, SecurityAu
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+# 无匿名 IP 限流且关闭全局反机器人时，单个用户连续登录失败超过 5 次自动触发图形验证码保护。
+_AUTO_LOGIN_CAPTCHA_FAILURE_THRESHOLD = 5
+_AUTO_LOGIN_CAPTCHA_TTL_SECONDS = 1800
 
 AUTH_ERRORS = (
     RegistrationDisabledError,
@@ -309,6 +326,12 @@ async def login(
     await enforce_subject_rate_limit(
         request, f"auth:login:user:{user_key}", "expensive"
     )
+    policies = await request.app.state.resources.ensure_fresh_policies()
+    rate_limiter = request.app.state.resources.rate_limiter
+    auto_captcha_eligible = (
+        policies.anti_bot_mode == "disabled"
+        and not policies.anonymous_ip_rate_limit_enabled
+    )
     escape_row = None
     if escape_token is not None and escape_token.strip():
         from domainsmanager_api.anti_bot_escape import (
@@ -344,14 +367,38 @@ async def login(
                 },
             )
     else:
-        await verify_anti_bot(
-            request,
-            session,
-            "login",
-            captcha_token=captcha_token,
-            captcha_answer=captcha_answer,
-            turnstile_token=turnstile_token,
-        )
+        if auto_captcha_eligible and (
+            await rate_limiter.get_counter("login_failures", user_key)
+            > _AUTO_LOGIN_CAPTCHA_FAILURE_THRESHOLD
+        ):
+            # 连续失败超过阈值后强制要求图形验证码；未携带时返回独立错误码引导前端即时弹出验证码。
+            await verify_pow(request, session, "login")
+            if not (captcha_token and captcha_token.strip()) or not (
+                captcha_answer and captcha_answer.strip()
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "captcha_required",
+                        "message": "captcha verification is required",
+                    },
+                    headers={"X-Captcha-Required": "true"},
+                )
+            await verify_image_captcha(
+                request,
+                "login",
+                captcha_token=captcha_token,
+                captcha_answer=captcha_answer,
+            )
+        else:
+            await verify_anti_bot(
+                request,
+                session,
+                "login",
+                captcha_token=captcha_token,
+                captcha_answer=captcha_answer,
+                turnstile_token=turnstile_token,
+            )
     try:
         result = await auth.login(username, password, context)
     except AUTH_ERRORS as error:
@@ -371,7 +418,25 @@ async def login(
             )
         )
         await session.commit()
-        raise_auth_error(error)
+        captcha_required = False
+        if auto_captcha_eligible:
+            failure_count = await rate_limiter.increment_counter(
+                "login_failures", user_key, _AUTO_LOGIN_CAPTCHA_TTL_SECONDS
+            )
+            captcha_required = failure_count > _AUTO_LOGIN_CAPTCHA_FAILURE_THRESHOLD
+        try:
+            raise_auth_error(error)
+        except HTTPException as exc:
+            if captcha_required:
+                headers = dict(exc.headers or {})
+                headers["X-Captcha-Required"] = "true"
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail=exc.detail,
+                    headers=headers,
+                ) from exc
+            raise
+    await rate_limiter.reset_counter("login_failures", user_key)
     if escape_row is not None:
         from domainsmanager_api.anti_bot_escape import finalize_escape_login
 
@@ -576,7 +641,25 @@ async def update_me(
         await enforce_subject_rate_limit(
             http_request, f"user:{current.user.id}:email_verify", "expensive"
         )
-        if not await resend_available(session, current.user.id):
+        try:
+            site_url = validate_site_url(str(config["site_url"]))
+            token, link = prepare_email_verification(site_url)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "email_verification_configuration_error",
+                    "message": "email verification is currently unavailable",
+                },
+            ) from error
+        # 先在数据库原子预占冷却与挑战记录再执行外部 SMTP I/O，阻断并发请求同时穿透 60 秒冷却。
+        challenge_id = await reserve_email_verification(
+            session,
+            user_id=current.user.id,
+            email=str(request.email),
+            token=token,
+        )
+        if challenge_id is None:
             raise HTTPException(
                 status_code=429,
                 detail={
@@ -586,11 +669,9 @@ async def update_me(
                 headers={"Retry-After": "60"},
             )
         try:
-            site_url = validate_site_url(str(config["site_url"]))
-            token, link = prepare_email_verification(site_url)
-            # 先发信、成功后再写入 challenge 与 pending_email，防止发信失败时清空已验证状态或消耗重发冷却。
             await send_verification_email(str(request.email), link, resources.sessions)
         except (ValueError, NotificationDeliverySuppressed) as error:
+            await release_email_verification(session, challenge_id=challenge_id)
             # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
             raise HTTPException(
                 status_code=422,
@@ -600,6 +681,7 @@ async def update_me(
                 },
             ) from error
         except (smtplib.SMTPException, OSError, TimeoutError) as error:
+            await release_email_verification(session, challenge_id=challenge_id)
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -607,12 +689,13 @@ async def update_me(
                     "message": "failed to send verification email, please try again later",
                 },
             ) from error
-        await begin_email_verification(
+        except Exception:
+            await release_email_verification(session, challenge_id=challenge_id)
+            raise
+        await finalize_email_verification(
             session,
             user_id=current.user.id,
             email=str(request.email),
-            site_url=site_url,
-            token=token,
         )
         session.add(
             SecurityAuditEvent(
@@ -675,12 +758,17 @@ async def confirm_email(
     operation_id="resendEmailVerification",
 )
 async def resend_email_verification(
+    http_request: Request,
     current: CurrentUserDependency,
     context: AuthContextDependency,
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: RuntimeSettingsDependency,
     resources: ResourcesDependency,
 ) -> EmailVerificationResponse:
+    # 与 PATCH /auth/me 共享同一严格限流桶，防止高频触发外发验证邮件。
+    await enforce_subject_rate_limit(
+        http_request, f"user:{current.user.id}:email_verify", "expensive"
+    )
     user = await session.get(AppUser, current.user.id)
     if user is None or not user.pending_email:
         raise HTTPException(
@@ -690,7 +778,35 @@ async def resend_email_verification(
                 "message": "there is no pending email verification",
             },
         )
-    if not await resend_available(session, user.id):
+    pending_email = user.pending_email
+    config = await setting_values(session, settings)
+    if not bool(config["email_verification_enabled"]):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "email_verification_not_pending",
+                "message": "email verification is disabled",
+            },
+        )
+    validate_allowlist(pending_email, str(config["email_domain_allowlist"]))
+    try:
+        site_url = validate_site_url(str(config["site_url"]))
+        token, link = prepare_email_verification(site_url)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "email_verification_configuration_error",
+                "message": "email verification is currently unavailable",
+            },
+        ) from error
+    challenge_id = await reserve_email_verification(
+        session,
+        user_id=user.id,
+        email=pending_email,
+        token=token,
+    )
+    if challenge_id is None:
         raise HTTPException(
             status_code=429,
             detail={
@@ -699,12 +815,10 @@ async def resend_email_verification(
             },
             headers={"Retry-After": "60"},
         )
-    config = await setting_values(session, settings)
     try:
-        site_url = validate_site_url(str(config["site_url"]))
-        token, link = prepare_email_verification(site_url)
-        await send_verification_email(user.pending_email, link, resources.sessions)
+        await send_verification_email(pending_email, link, resources.sessions)
     except (ValueError, NotificationDeliverySuppressed) as error:
+        await release_email_verification(session, challenge_id=challenge_id)
         # 邮箱验证配置异常属于服务端内部细节，统一返回脱敏提示，避免把 Python 异常原文暴露到前端。
         raise HTTPException(
             status_code=422,
@@ -714,6 +828,7 @@ async def resend_email_verification(
             },
         ) from error
     except (smtplib.SMTPException, OSError, TimeoutError) as error:
+        await release_email_verification(session, challenge_id=challenge_id)
         raise HTTPException(
             status_code=503,
             detail={
@@ -721,13 +836,10 @@ async def resend_email_verification(
                 "message": "failed to send verification email, please try again later",
             },
         ) from error
-    await begin_email_verification(
-        session,
-        user_id=user.id,
-        email=user.pending_email,
-        site_url=site_url,
-        token=token,
-    )
+    except Exception:
+        await release_email_verification(session, challenge_id=challenge_id)
+        raise
+    # 重发流程不改写 pending_email，避免用户在 SMTP 发信期间并发完成邮箱确认后被反向覆盖回待验证状态。
     session.add(
         SecurityAuditEvent(
             id=uuid4(),
@@ -742,7 +854,7 @@ async def resend_email_verification(
         )
     )
     await session.commit()
-    return EmailVerificationResponse(status="pending", pending_email=user.pending_email)
+    return EmailVerificationResponse(status="pending", pending_email=pending_email)
 
 
 @router.post(

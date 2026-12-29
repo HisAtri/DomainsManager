@@ -156,6 +156,12 @@ def create_app(
                 POW_HEADER_NAME,
                 "X-Request-ID",
             ],
+            # 跨源部署时需显式暴露自定义响应头，确保前端能读取自动图形验证码触发标记、ETag 与请求追踪 ID。
+            expose_headers=[
+                "ETag",
+                "X-Captcha-Required",
+                "X-Request-ID",
+            ],
         )
     app.add_middleware(
         RequestIdMiddleware,

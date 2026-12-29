@@ -57,6 +57,7 @@ const errorMessages: Record<string, string> = {
   username_taken: "该用户名已被使用。",
   version_conflict: "记录已被更新，请刷新后重试。",
   anti_bot_verification_failed: "安全校验失败，请重试。",
+  captcha_required: "连续登录失败次数过多，请完成图形验证码后重试。",
 };
 
 const validationMessages: Record<string, string> = {
@@ -104,52 +105,168 @@ function messageForError(status: number, code?: string, message?: string, detail
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public code?: string, public details: ApiErrorDetail[] = [], public requestId?: string) { super(message); }
+  constructor(
+    public status: number,
+    message: string,
+    public code?: string,
+    public details: ApiErrorDetail[] = [],
+    public requestId?: string,
+    public captchaRequired = false,
+  ) {
+    super(message);
+  }
 }
+
+/**
+ * 生成幂等请求键（UUIDv4）。
+ * 不假设运行在 HTTPS Secure Context：当非 HTTPS 局域网/内网环境未暴露 `crypto.randomUUID` 时，
+ * 回退到所有现代浏览器在 HTTP 下均支持的 `crypto.getRandomValues`，避免触发刷新功能崩溃。
+ */
+function createIdempotencyKey(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+}
+
+const REFRESH_LOCK_KEY = "domainsmanager.refresh-lock";
+const REFRESH_LOCK_TTL_MS = 5000;
+const REFRESH_CHANNEL_NAME = "domainsmanager.auth";
 
 class ApiClient {
   private tokens: Tokens | null = null;
   private refreshInFlight: Promise<Tokens> | null = null;
   private onUnauthorized: (() => void) | null = null;
-  setTokens(tokens: Tokens | null) { this.tokens = tokens; }
+  private readonly tabId = createIdempotencyKey();
+  private readonly authChannel: BroadcastChannel | null =
+    typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(REFRESH_CHANNEL_NAME) : null;
+
+  constructor() {
+    // 跨标签页仅通过内存通道同步刷新后的 Access Token（不持久化到 localStorage），
+    // 避免非 HTTPS 环境下缺少 navigator.locks 时多标签页重复消费同一 Refresh Token 触发重放吊销。
+    if (this.authChannel) {
+      this.authChannel.onmessage = (event: MessageEvent<{ type?: string; tokens?: Tokens | null }>) => {
+        if (event.data?.type === "tokens") {
+          this.tokens = event.data.tokens ?? null;
+        }
+      };
+    }
+  }
+
+  setTokens(tokens: Tokens | null, broadcast = false) {
+    this.tokens = tokens;
+    if (broadcast) {
+      try {
+        this.authChannel?.postMessage({ type: "tokens", tokens });
+      } catch {
+        // 忽略通道已关闭或受限环境下的广播异常
+      }
+    }
+  }
   setOnUnauthorized(handler: (() => void) | null) { this.onUnauthorized = handler; }
-  async restoreTokens() { try { const tokens = await this.refresh(); this.setTokens(tokens); return tokens; } catch { this.setTokens(null); return null; } }
+  async restoreTokens() { try { return await this.refresh(null); } catch { this.setTokens(null); return null; } }
   private async request<T>(path: string, init: RequestInit = {}, retry = true): Promise<{ data: T; etag: string | null }> {
+    const requestAccessToken = this.tokens?.access_token ?? null;
     const headers = new Headers(init.headers); headers.set("Accept", "application/json");
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    if (this.tokens) headers.set("Authorization", `Bearer ${this.tokens.access_token}`);
-    let response = await fetch(`/api/v1${path}`, { ...init, headers });
+    if (requestAccessToken) headers.set("Authorization", `Bearer ${requestAccessToken}`);
+    const response = await fetch(`/api/v1${path}`, { ...init, headers });
     if (response.status === 401 && retry && path !== "/auth/token/refresh") {
-      try { const refreshed = await this.refresh(); this.setTokens(refreshed); return this.request(path, init, false); } catch {
+      // 若并发请求期间其他请求或标签页已完成刷新，直接复用新令牌重试，避免触发多余的 Refresh Token 轮换。
+      if (this.tokens?.access_token && this.tokens.access_token !== requestAccessToken) {
+        return this.request(path, init, false);
+      }
+      try {
+        await this.refresh(requestAccessToken);
+        return this.request(path, init, false);
+      } catch {
         // 刷新令牌失效或会话被吊销时通知顶层应用退回登录页，避免用户停留在已失效的控制台。
-        this.setTokens(null);
+        this.setTokens(null, true);
         this.onUnauthorized?.();
       }
     }
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as ApiErrorBody;
       const details = Array.isArray(body.details) ? body.details : [];
-      throw new ApiError(response.status, messageForError(response.status, body.code, body.message, details), body.code, details, body.request_id);
+      const captchaRequired = response.headers.get("X-Captcha-Required") === "true";
+      throw new ApiError(
+        response.status,
+        messageForError(response.status, body.code, body.message, details),
+        body.code,
+        details,
+        body.request_id,
+        captchaRequired,
+      );
     }
     return { data: response.status === 204 ? undefined as T : await response.json() as T, etag: response.headers.get("ETag") };
   }
-  private async refresh() {
+  private async refresh(staleAccessToken: string | null) {
     if (this.refreshInFlight) return this.refreshInFlight;
     this.refreshInFlight = this.withRefreshLock(async () => {
+      // 获得跨标签页锁后再次检查：若等待期间另一标签页已通过 BroadcastChannel 广播新令牌，则直接复用。
+      if (this.tokens?.access_token && this.tokens.access_token !== staleAccessToken) {
+        return this.tokens;
+      }
       const result = await this.request<Tokens>("/auth/token/refresh", { method: "POST" }, false);
+      // 在释放跨标签页互斥锁前即写入内存并广播，避免后续等待中的标签页抢先进入临界区重复触发刷新。
+      this.setTokens(result.data, true);
       return result.data;
     });
     try { return await this.refreshInFlight; } finally { this.refreshInFlight = null; }
   }
   private async withRefreshLock<T>(action: () => Promise<T>): Promise<T> {
-    if (!navigator.locks) return action();
-    return navigator.locks.request("domainsmanager.refresh-token", { mode: "exclusive" }, action);
+    if (typeof navigator !== "undefined" && navigator.locks) {
+      return navigator.locks.request("domainsmanager.refresh-token", { mode: "exclusive" }, action);
+    }
+    // 非 HTTPS 环境下无 navigator.locks，使用短租约 localStorage 互斥锁降低多标签页并发重放风险。
+    if (typeof localStorage === "undefined") return action();
+    const deadline = Date.now() + REFRESH_LOCK_TTL_MS;
+    let acquired = false;
+    while (Date.now() < deadline) {
+      try {
+        const now = Date.now();
+        const raw = localStorage.getItem(REFRESH_LOCK_KEY);
+        const existing = raw ? (JSON.parse(raw) as { owner?: string; expiresAt?: number }) : null;
+        if (!existing || !existing.expiresAt || existing.expiresAt <= now || existing.owner === this.tabId) {
+          localStorage.setItem(REFRESH_LOCK_KEY, JSON.stringify({ owner: this.tabId, expiresAt: now + REFRESH_LOCK_TTL_MS }));
+          const confirmed = JSON.parse(localStorage.getItem(REFRESH_LOCK_KEY) || "{}") as { owner?: string };
+          if (confirmed.owner === this.tabId) {
+            acquired = true;
+            break;
+          }
+        }
+      } catch {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    try {
+      return await action();
+    } finally {
+      if (acquired) {
+        try {
+          const current = JSON.parse(localStorage.getItem(REFRESH_LOCK_KEY) || "{}") as { owner?: string };
+          if (current.owner === this.tabId) localStorage.removeItem(REFRESH_LOCK_KEY);
+        } catch {
+          // 忽略存储释放异常
+        }
+      }
+    }
   }
   captcha(operation: "login" | "register", powPayload?: string) { return this.request<{ image: string; token: string }>(`/anti-bot/captcha?operation=${operation}`, { headers: powPayload ? { "X-PoW-Payload": powPayload } : undefined }, false).then((r) => r.data); }
   powChallenge(operation: "captcha" | "register" | "login" | "create_domain" | "refresh_domain") { return this.request<Record<string, unknown>>(`/anti-bot/pow?operation=${operation}`, {}, false).then((r) => r.data); }
   login(username: string, password: string, captcha?: { token: string; answer: string }, turnstileToken?: string, powPayload?: string, escapeToken?: string) { const body = new URLSearchParams({ username, password, ...(captcha ? { captcha_token: captcha.token, captcha_answer: captcha.answer } : {}), ...(turnstileToken ? { turnstile_token: turnstileToken } : {}), ...(escapeToken ? { escape_token: escapeToken } : {}) }); return this.request<AuthResult>("/auth/login", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...(powPayload ? { "X-PoW-Payload": powPayload } : {}) }, body }, false).then((r) => r.data); }
   register(username: string, password: string, email?: string, captcha?: { token: string; answer: string }, turnstileToken?: string, powPayload?: string) { return this.request<AuthResult>("/auth/register", { method: "POST", headers: powPayload ? { "X-PoW-Payload": powPayload } : undefined, body: JSON.stringify({ username, password, email: email || null, ...(captcha ? { captcha_token: captcha.token, captcha_answer: captcha.answer } : {}), ...(turnstileToken ? { turnstile_token: turnstileToken } : {}) }) }, false).then((r) => r.data); }
-  async logout() { await this.request<void>("/auth/logout", { method: "POST" }, false).catch(() => undefined); this.setTokens(null); }
+  async logout() { await this.request<void>("/auth/logout", { method: "POST" }, false).catch(() => undefined); this.setTokens(null, true); }
   me() { return this.request<User>("/auth/me").then((r) => r.data); }
   setInitialUsername(username: string) { return this.request<User>("/auth/me/username", { method: "POST", body: JSON.stringify({ username }) }).then((r) => r.data); }
   oauthAvailability() { return this.request<OAuthAvailability>("/auth/oauth2/availability", {}, false).then((r) => r.data); }
@@ -157,9 +274,9 @@ class ApiClient {
   oauthLink(provider: OAuthProvider["key"]) { const path = provider === "github" ? "/auth/oauth2/github/authorize" : "/auth/oauth2/linuxdo/authorize"; return this.request<{ authorization_url: string }>(path, { method: "POST" }).then((r) => r.data); }
   oauthAccounts() { return this.request<OAuthAccounts>("/auth/oauth2/accounts").then((r) => r.data); }
   oauthUnlink(provider: OAuthProvider["key"]) { const path = provider === "github" ? "/auth/oauth2/github" : "/auth/oauth2/linuxdo"; return this.request<void>(path, { method: "DELETE" }); }
-  async setPassword(new_password: string) { const result = await this.request<Tokens>("/auth/me/password/set", { method: "POST", body: JSON.stringify({ new_password }) }); this.setTokens(result.data); return result.data; }
+  async setPassword(new_password: string) { const result = await this.request<Tokens>("/auth/me/password/set", { method: "POST", body: JSON.stringify({ new_password }) }); this.setTokens(result.data, true); return result.data; }
   updateMe(email: string) { return this.request<User>("/auth/me", { method: "PATCH", body: JSON.stringify({ email: email || null }) }).then((r) => r.data); }
-  async changePassword(current_password: string, new_password: string) { const result = await this.request<Tokens>("/auth/me/password", { method: "POST", body: JSON.stringify({ current_password, new_password }) }); this.setTokens(result.data); return result.data; }
+  async changePassword(current_password: string, new_password: string) { const result = await this.request<Tokens>("/auth/me/password", { method: "POST", body: JSON.stringify({ current_password, new_password }) }); this.setTokens(result.data, true); return result.data; }
   settings() { return this.request<Settings>("/auth/me/settings").then((r) => r.data); }
   updateSettings(values: Partial<Settings>) { return this.request<Settings>("/auth/me/settings", { method: "PATCH", body: JSON.stringify(values) }).then((r) => r.data); }
   domains(params: Record<string, string | number | boolean | undefined> = {}) { return this.request<Page<Domain>>(`/domains?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }
@@ -168,7 +285,7 @@ class ApiClient {
   createDomain(name: string, monitor_enabled: boolean, pow_payload?: string, turnstile_token?: string) { return this.request<{ domain: Domain }>("/domains", { method: "POST", headers: pow_payload ? { "X-PoW-Payload": pow_payload } : undefined, body: JSON.stringify({ name, monitor_enabled, ...(turnstile_token ? { turnstile_token } : {}) }) }).then((r) => r.data.domain); }
   updateDomain(id: string, version: number, values: Partial<Pick<Domain, "monitor_enabled" | "renewal_mode" | "notes">>) { return this.request<Domain>(`/domains/${id}`, { method: "PATCH", headers: { "If-Match": `"${version}"` }, body: JSON.stringify(values) }); }
   deleteDomain(id: string) { return this.request<void>(`/domains/${id}`, { method: "DELETE" }); }
-  refreshDomain(id: string, force_refresh = false, pow_payload?: string, turnstile_token?: string) { return this.request<Task>(`/domains/${id}/refresh`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID(), ...(pow_payload ? { "X-PoW-Payload": pow_payload } : {}) }, body: JSON.stringify({ force_refresh, ...(turnstile_token ? { turnstile_token } : {}) }) }).then((r) => r.data); }
+  refreshDomain(id: string, force_refresh = false, pow_payload?: string, turnstile_token?: string) { return this.request<Task>(`/domains/${id}/refresh`, { method: "POST", headers: { "Idempotency-Key": createIdempotencyKey(), ...(pow_payload ? { "X-PoW-Payload": pow_payload } : {}) }, body: JSON.stringify({ force_refresh, ...(turnstile_token ? { turnstile_token } : {}) }) }).then((r) => r.data); }
   checks(id: string, params: Record<string, string | number | undefined> = {}) { return this.request<Page<Check>>(`/domains/${id}/checks?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }
   checkRawResponse(domainId: string, checkId: string) { return this.request<CheckRawResponse>(`/domains/${domainId}/checks/${checkId}/raw-response`).then((r) => r.data); }
   tasks(params: Record<string, string | number | undefined> = {}) { return this.request<Page<Task>>(`/tasks?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`).then((r) => r.data); }
@@ -192,7 +309,7 @@ class ApiClient {
   adminDomain(id: string) { return this.request<AdminDomain>(`/admin/domains/${id}`).then((r) => r.data); }
   updateAdminDomain(id: string, version: number, values: Partial<Pick<AdminDomain, "monitor_enabled" | "renewal_mode" | "notes">>) { return this.request<AdminDomain>(`/admin/domains/${id}`, { method: "PATCH", headers: { "If-Match": `"${version}"` }, body: JSON.stringify(values) }).then((r) => r.data); }
   deleteAdminDomain(id: string) { return this.request<void>(`/admin/domains/${id}`, { method: "DELETE", headers: { "X-Confirm-Action": "soft-delete" } }); }
-  refreshAdminDomain(id: string) { return this.request<Task>(`/admin/domains/${id}/refresh`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } }).then((r) => r.data); }
+  refreshAdminDomain(id: string) { return this.request<Task>(`/admin/domains/${id}/refresh`, { method: "POST", headers: { "Idempotency-Key": createIdempotencyKey() } }).then((r) => r.data); }
   adminTask(id: string) { return this.request<Task>(`/admin/tasks/${id}`).then((r) => r.data); }
   adminChecks(params: Record<string, string | number | undefined> = {}) { return this.request<AdminCheckPage>(`/admin/domain-checks?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([key, value]) => [key, String(value)])).toString()}`).then((r) => r.data); }
   operationalMetrics() { return this.request<OperationalMetrics>("/admin/operations/metrics").then((r) => r.data); }

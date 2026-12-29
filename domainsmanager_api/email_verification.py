@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domainsmanager_api.global_setting_registry import GLOBAL_SETTING_BY_KEY
@@ -82,6 +82,69 @@ def prepare(site_url: str) -> tuple[str, str]:
     """生成一次性验证令牌与链接，便于先发送邮件、成功后再落库，避免发信失败污染状态与冷却。"""
     token = secrets.token_urlsafe(32)
     return token, f"{site_url}/email/verify#token={token}"
+
+
+async def reserve_challenge(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    email: str,
+    token: str,
+) -> UUID | None:
+    """原子校验重发冷却并预占验证挑战记录，阻断并发发信竞态。
+
+    在发起外部 SMTP 网络 I/O 之前即完成冷却检查与 challenge 落库（不提前改动 pending_email），
+    使同一用户的并发请求在第一封邮件发出前即被 60 秒冷却拦截；若外部发信失败则由调用方回滚删除预占记录。
+    """
+    # 通过更新非主键列在 PostgreSQL 获取 FOR NO KEY UPDATE 行锁（不阻塞子表外键插入）、
+    # 在 SQLite 升级写锁，串行化单用户预占。
+    await session.execute(
+        update(AppUser)
+        .where(AppUser.id == user_id)
+        .values(updated_at=AppUser.updated_at)
+    )
+    if not await resend_available(session, user_id):
+        await session.rollback()
+        return None
+    now = datetime.now(UTC)
+    challenge_id = uuid4()
+    session.add(
+        EmailVerificationChallenge(
+            id=challenge_id,
+            user_id=user_id,
+            email=email,
+            token_hash=hashlib.sha256(token.encode()).hexdigest(),
+            created_at=now,
+            expires_at=now + TOKEN_TTL,
+        )
+    )
+    await session.commit()
+    return challenge_id
+
+
+async def finalize_challenge(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    email: str,
+) -> None:
+    """发信成功后更新待验证邮箱（不提前清空原已验证邮箱的 email_verified_at）。"""
+    now = datetime.now(UTC)
+    await session.execute(
+        update(AppUser)
+        .where(AppUser.id == user_id)
+        .values(pending_email=email, updated_at=now)
+    )
+
+
+async def release_challenge(session: AsyncSession, *, challenge_id: UUID) -> None:
+    """发信失败时删除刚预占的挑战记录，避免失败请求消耗重发冷却或留下无效令牌。"""
+    await session.execute(
+        delete(EmailVerificationChallenge).where(
+            EmailVerificationChallenge.id == challenge_id
+        )
+    )
+    await session.commit()
 
 
 async def begin(

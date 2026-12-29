@@ -928,3 +928,97 @@ async def test_pow_works_independently_when_anti_bot_mode_is_disabled(
             },
         )
         assert escaped_login.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.api
+async def test_login_auto_enables_image_captcha_after_more_than_five_failures(
+    tmp_path: Path,
+) -> None:
+    import base64
+    import hashlib
+    import json
+
+    from cryptography.fernet import Fernet
+
+    client = await make_client(tmp_path)
+    with client:
+        # 默认处于无匿名 IP 限流且 anti_bot_mode=disabled，连续 5 次登录失败不触发图形验证码。
+        for _ in range(5):
+            failed = client.post(
+                "/api/v1/auth/login",
+                data={"username": "pow-admin", "password": "wrong-password"},
+            )
+            assert failed.status_code == 401
+            assert failed.headers.get("X-Captcha-Required") is None
+
+        # 第 6 次失败（> 5 次）在响应头标记需要图形验证码。
+        sixth = client.post(
+            "/api/v1/auth/login",
+            data={"username": "pow-admin", "password": "wrong-password"},
+        )
+        assert sixth.status_code == 401
+        assert sixth.headers.get("X-Captcha-Required") == "true"
+
+        # 后续未带图形验证码提交必须被拒绝并返回 captcha_required。
+        blocked = client.post(
+            "/api/v1/auth/login",
+            data={"username": "pow-admin", "password": "123456"},
+        )
+        assert blocked.status_code == 422
+        assert blocked.json()["code"] == "captcha_required"
+        assert blocked.headers.get("X-Captcha-Required") == "true"
+
+        # 该降级模式下允许按需获取登录图形验证码，但注册验证码仍保持 404。
+        assert (
+            client.get("/api/v1/anti-bot/captcha?operation=register").status_code == 404
+        )
+        challenge = client.get("/api/v1/anti-bot/captcha?operation=login")
+        assert challenge.status_code == 200
+        token = challenge.json()["token"]
+        fernet = Fernet(
+            base64.urlsafe_b64encode(hashlib.sha256(SECRET.encode()).digest())
+        )
+        answer = json.loads(fernet.decrypt(token.encode()).decode())["a"]
+
+        # 携带正确验证码与密码登录成功，并清空该用户的连续失败计数。
+        ok = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": "pow-admin",
+                "password": "123456",
+                "captcha_token": token,
+                "captcha_answer": answer,
+            },
+        )
+        assert ok.status_code == 200
+
+        # 重置后再次输错 1 次密码不应要求验证码。
+        after_reset = client.post(
+            "/api/v1/auth/login",
+            data={"username": "pow-admin", "password": "wrong-password"},
+        )
+        assert after_reset.status_code == 401
+        assert after_reset.headers.get("X-Captcha-Required") is None
+
+        # 开启匿名 IP 限流后，不启用上述自动图形验证码降级，且登录验证码端点恢复 404。
+        admin_headers = {
+            "Authorization": f"Bearer {ok.json()['tokens']['access_token']}"
+        }
+        settings_rows = client.get(
+            "/api/v1/admin/settings", headers=admin_headers
+        ).json()
+        ip_ver = next(
+            row["version"]
+            for row in settings_rows
+            if row["key"] == "anonymous_ip_rate_limit_enabled"
+        )
+        assert (
+            client.put(
+                "/api/v1/admin/settings/anonymous_ip_rate_limit_enabled",
+                headers={**admin_headers, "If-Match": str(ip_ver)},
+                json={"value": True},
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/anti-bot/captcha?operation=login").status_code == 404

@@ -186,11 +186,11 @@ async def test_unauthenticated_auth_and_anti_bot_endpoints_are_rate_limited(
             == 401
         )
 
-        # 默认不对匿名挑战签发与注册施加直连 IP 限流。
+        # 默认不对匿名挑战签发与注册施加直连 IP 限流（登录图形验证码在无 IP 限流且关闭全局反机器人时按需可用）。
         for _ in range(3):
             assert (
                 client.get("/api/v1/anti-bot/captcha?operation=login").status_code
-                == 404
+                == 200
             )
         for index in range(3):
             assert (
